@@ -23,8 +23,9 @@ test('牌河再長都不會被中央的倒數圓盤（含指向別家的箭頭�
   for (let position = 0; position < 4; position++) {
     for (let count = 1; count <= 30; count++) {
       for (const flowers of position === 0 ? [0, 2, 4, 8] : [0]) {
+        const g = L.RIVER_GRIDS[position];
         for (const p of L.riverPositions(position, count, flowers)) {
-          assert.ok(!circleHitsRect(cx, cy, r, p.x, p.y, L.RIVER.tileW, L.RIVER.tileH), `位置 ${position}、${count} 張、花 ${flowers}：(${p.x}, ${p.y}) 被倒數蓋住`);
+          assert.ok(!circleHitsRect(cx, cy, r, p.x, p.y, g.w, g.h), `位置 ${position}、${count} 張、花 ${flowers}：(${p.x}, ${p.y}) 被倒數蓋住`);
         }
       }
     }

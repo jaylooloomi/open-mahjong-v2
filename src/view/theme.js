@@ -12,6 +12,18 @@ export const FONTS = Object.freeze({
 export const THEME = Object.freeze({
   background: Object.freeze({ outer: '#071b22', inner: '#0f3b40' }),
   felt: Object.freeze({ center: '#1f6b5f', mid: '#17534c', edge: '#0c3133', rim: '#0a2629', line: 'rgba(212,168,75,0.22)' }),
+  /** 桌框：深胡桃木色，內緣一條金線 */
+  rim: Object.freeze({ top: '#6e4a30', mid: '#4b3121', bottom: '#2a1b12', highlight: 'rgba(255,224,178,0.22)', inlay: 'rgba(212,168,75,0.62)' }),
+  /** 牌牆：牌背藍、側邊牌面米色；留牌整墩變暗 */
+  wall: Object.freeze({
+    face: Object.freeze(['#3a6cb5', '#24488a']),
+    back: '#162d57',
+    cream: '#ece3cc',
+    dimFace: Object.freeze(['#243655', '#1a2944']),
+    dimBack: '#101b30',
+    dimCream: '#66706f',
+    line: 'rgba(2,8,20,0.62)',
+  }),
   tile: Object.freeze({
     face: '#f8f4e9',
     faceShade: '#e7dfcb',
@@ -55,6 +67,17 @@ export const THEME = Object.freeze({
     cancel: Object.freeze(['#55656f', '#2c373e']),
   }),
 });
+
+/**
+ * 每個座位的原創頭像與所在地（純裝飾，跟著座位走；旁觀或換座時仍是同一個角色）。
+ * 頭像是自行用幾何圖形畫的動物角色，與參考畫面的人物無關。
+ */
+export const SEAT_LOOKS = Object.freeze([
+  Object.freeze({ avatar: 'cat', location: '台北市', outfit: '#3d7f9e' }),
+  Object.freeze({ avatar: 'tiger', location: '新北市', outfit: '#2f4f7f' }),
+  Object.freeze({ avatar: 'rabbit', location: '台中市', outfit: '#7b5cc0' }),
+  Object.freeze({ avatar: 'panda', location: '高雄市', outfit: '#2e8b6e' }),
+]);
 
 /** 組 canvas font 字串。 */
 export function font(/** @type {number} */ size, /** @type {'ui'|'tile'} */ family = 'ui', /** @type {string|number} */ weight = 'normal') {

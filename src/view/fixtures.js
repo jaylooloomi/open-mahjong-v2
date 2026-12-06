@@ -7,6 +7,7 @@
  * 規則與牌局引擎的 observe() 相同。
  */
 import { allocateIds, parseKinds, kindOf, sortTiles, LABELS, NAMES } from '../core/tiles.js';
+import { wallBreak } from '../core/wall.js';
 
 /** @typedef {import('../core/contracts.js').Frame} Frame */
 /** @typedef {import('../core/contracts.js').UiState} UiState */
@@ -33,6 +34,7 @@ export const FIXTURE_TITLES = Object.freeze({
   scoreboard: '戰況面板',
   spectator: '旁觀：四家全公開',
   settings: '設定面板',
+  chat: '快速聊天：選單打開、四家對話框',
   headless: '無畫面模式',
 });
 
@@ -63,6 +65,7 @@ export function defaultUi(overrides = {}) {
     paused: false,
     speedLabel: '一般',
     discardAnimation: null,
+    chat: { open: false, bubbles: [] },
     ...overrides,
     buttons,
   };
@@ -146,11 +149,13 @@ function shuffledIds(/** @type {number} */ seed) {
 
 class Table {
   /**
-   * @param {{viewer?: number, dealer?: number, seed?: number}} [options]
+   * @param {{viewer?: number, dealer?: number, seed?: number, dice?: number[]}} [options]
+   *   dice 預設 4、4、5（13 點：對家坐莊時從對家牌牆開門，與參考畫面相同）
    */
-  constructor({ viewer = 0, dealer = 2, seed = 20261206 } = {}) {
+  constructor({ viewer = 0, dealer = 2, seed = 20261206, dice = [4, 4, 5] } = {}) {
     this.viewer = viewer;
     this.dealer = dealer;
+    this.dice = [...dice];
     /** @type {Set<number>} */
     this.used = new Set();
     this.pool = shuffledIds(seed);
@@ -307,13 +312,18 @@ class Table {
     return d && !d.claimed ? { seat, tile: d.tile } : null;
   }
 
-  /** 牌牆張數，與牌局引擎相同：drawable = remaining − (16 + 槓數)。 */
+  /**
+   * 牌牆，與牌局引擎相同：drawable = remaining − (16 + 槓數)；
+   * 每張花與每個槓各從牌尾補一張，其餘都從牌頭摸。
+   */
   wall() {
     let out = 0;
     let kongs = 0;
+    let flowers = 0;
     for (const s of this.seats) {
       out += s.hand.length + (s.drawn != null ? 1 : 0) + s.flowers.length;
       out += s.discards.filter((d) => !d.claimed).length;
+      flowers += s.flowers.length;
       for (const m of s.melds) {
         out += m.tiles.length;
         if (m.type === 'kong') kongs++;
@@ -321,7 +331,12 @@ class Table {
     }
     const remaining = 144 - out;
     const reserve = 16 + kongs;
-    return { remaining, drawable: Math.max(0, remaining - reserve), reserve };
+    const tail = 144 - flowers - kongs;
+    const { breakSeat, breakStack } = wallBreak(this.dealer, this.dice);
+    return {
+      remaining, drawable: Math.max(0, remaining - reserve), reserve,
+      total: 144, head: tail - remaining, tail, dice: [...this.dice], breakSeat, breakStack,
+    };
   }
 
   /**
@@ -635,6 +650,18 @@ function settingsFrame() {
   };
 }
 
+/** 快速聊天：自己剛說完一句、選單又打開；下家碰牌喊聲、對家與上家各說一句。 */
+function chatFrame() {
+  const t = turnTable();
+  return {
+    observation: t.observation({ phase: 'turn', turnSeat: 0, lastDiscard: t.lastOf(3), request: t.turnRequest(0) }),
+    ui: defaultUi({
+      selectableTiles: t.concealedOf(0), timer: { seat: 0, seconds: 9 },
+      chat: { open: true, bubbles: [{ seat: 0, text: '這把我要胡了' }, { seat: 1, text: '碰！' }, { seat: 2, text: '好牌！' }, { seat: 3, text: '快一點啦！' }] },
+    }),
+  };
+}
+
 function headlessFrame() {
   const frame = turnFrame();
   frame.ui = { ...frame.ui, mode: 'headless', selectedTile: null };
@@ -654,5 +681,6 @@ const BUILDERS = Object.freeze({
   scoreboard: scoreboardFrame,
   spectator: spectatorFrame,
   settings: settingsFrame,
+  chat: chatFrame,
   headless: headlessFrame,
 });

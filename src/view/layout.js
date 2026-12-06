@@ -2,9 +2,12 @@
 /**
  * 1150×720 邏輯座標的版面幾何（純資料與純函式，Node 與瀏覽器共用）。
  *
- * 主要數值量自參考畫面（使用者辨識程式 open-mahjong/src/phase1 的座標模型）：
- * 手牌槽位、副露起點、花牌列、四家牌河格線、動作列按鈕、倒數位置、剩餘牌數框。
- * 其他元素（對手牌架、座位徽章、面板）為本沙盒自行設計，放在不與上述元素重疊的位置。
+ * 數值的來源（docs/reference-measurements.md 有逐項紀錄與重量方法）：
+ *   - 量自使用者提供的 1150×720 參考截圖：逐像素比對顏色找出邊界，只量位置與大小，不取用任何圖案。
+ *     手牌、下方花牌、對手牌架、上方花牌、四面牌牆、桌框、動作列五顆圓鈕與取消、
+ *     可取牌的放大圈、倒數、頂列按鈕與剩餘牌數框、狀態列的門風。
+ *   - 參考截圖是開局第一打，看不到牌河、左右兩家的花牌與右邊牌牆：這些由本沙盒自行設計，
+ *     放在不與量到的元素重疊的位置（右牆依左牆對稱推得）。
  *
  * 畫面相對位置 position：0 下（觀看者）、1 右（下家）、2 上（對家）、3 左（上家）。
  */
@@ -71,14 +74,29 @@ export const MELD = Object.freeze({
 });
 
 // ── 下方花牌 ────────────────────────────────────────────────────────
-export const FLOWER = Object.freeze({ x: 232, dx: 36, y: 484, w: 35, h: 49, edge: 7 });
-export const bottomFlowerRect = (/** @type {number} */ i) => ({ x: FLOWER.x + FLOWER.dx * i, y: FLOWER.y, w: FLOWER.w, h: FLOWER.h });
+/** 參考畫面第一張花（春）在 232..267 × 484..533。超過 span 張時壓縮間距，佔的寬度不變。 */
+export const FLOWER = Object.freeze({ x: 232, dx: 36, y: 484, w: 35, h: 49, edge: 7, span: 5 });
 
-// ── 對手花牌（本沙盒設計：牌架內側的小牌列）──────────────────────────
+/**
+ * 下方第 i 張花。
+ * @param {number} i
+ * @param {number} [count] 花的總張數（超過 FLOWER.span 張時壓縮）
+ * @returns {Rect}
+ */
+export function bottomFlowerRect(i, count = 1) {
+  const pitch = count > FLOWER.span ? ((FLOWER.span - 1) * FLOWER.dx) / (count - 1) : FLOWER.dx;
+  return { x: FLOWER.x + pitch * i, y: FLOWER.y, w: FLOWER.w, h: FLOWER.h };
+}
+
+// ── 對手花牌 ────────────────────────────────────────────────────────
+/**
+ * 上方：參考畫面對家的花在牌牆那一排、牌牆右端之外（742..762 × 217..246），往左排向牌牆。
+ * 左右兩家（本沙盒設計）：沿著牌牆內側斜排，夾在牌牆與牌河之間。
+ */
 export const OPPONENT_FLOWER = Object.freeze({
-  top: { x: 742, dx: -21, y: 213, w: 20, h: 22 },
-  left: { x: 318, dx: -9, y: 246, dy: 17, w: 20, h: 24 },
-  right: { x: 820, dx: 7, y: 246, dy: 17, w: 20, h: 24 },
+  top: Object.freeze({ x: 742, dx: -21, y: 217, w: 20, h: 29 }),
+  left: Object.freeze({ x: 298, dx: -10.2, y: 308, dy: 15.6, w: 19, h: 26 }),
+  right: Object.freeze({ x: 833, dx: 10.2, y: 308, dy: 15.6, w: 19, h: 26 }),
 });
 
 /** @returns {Rect} */
@@ -92,17 +110,21 @@ export function opponentFlowerRect(/** @type {number} */ position, /** @type {nu
 }
 
 // ── 牌河 ────────────────────────────────────────────────────────────
+/** 下方與左右兩家牌河的牌（對家的在 RIVER_GRIDS[2] 另訂，小一號）。 */
 export const RIVER = Object.freeze({ tileW: 35, tileH: 50, edge: 10 });
 
 /**
- * 依畫面位置排列：下、右、上、左。
- * 左右兩家每排 6 格：最內側那格停在倒數圓盤外（圓盤在桌面正中央），牌河再長也不會被蓋住。
+ * 依畫面位置排列：下、右、上、左（本沙盒設計，參考畫面是第一打，桌上還沒有牌河）。
+ * 四家牌河都在牌牆圍出的範圍內：下方 9 格停在下方牌牆左端（570）之前、上方從牌牆下緣（246）之後開始，
+ * 左右兩家每排 6 格，最內側那格停在倒數圓盤外（圓盤在桌面正中央，左右對稱），牌河再長也不會被蓋住。
+ * 對家的牌河離得最遠，牌畫小一號（透視），兩排才不會碰到倒數圓盤上指向對家的箭頭。
+ * w、h、edge：牌的大小與牌底厚度。
  */
 export const RIVER_GRIDS = Object.freeze([
-  Object.freeze({ x: 251, y: 441, dx: 36, dy: 40, cols: 10 }),
-  Object.freeze({ x: 804, y: 317, dx: -36, dy: 40, cols: 6 }),
-  Object.freeze({ x: 721, y: 236, dx: -36, dy: 40, cols: 7 }),
-  Object.freeze({ x: 312, y: 317, dx: 36, dy: 40, cols: 6 }),
+  Object.freeze({ x: 245, y: 441, dx: 36, dy: 40, cols: 9, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 796, y: 317, dx: -36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 721, y: 250, dx: -32, dy: 35, cols: 7, w: 31, h: 44, edge: 9 }),
+  Object.freeze({ x: 319, y: 317, dx: 36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
 ]);
 
 /**
@@ -115,7 +137,7 @@ export const RIVER_GRIDS = Object.freeze([
  */
 export function riverPositions(position, count, bottomFlowerCount = 0) {
   const g = RIVER_GRIDS[position];
-  const row1Start = position === POSITION.BOTTOM ? Math.min(Math.max(0, bottomFlowerCount), g.cols - 2) : 0;
+  const row1Start = position === POSITION.BOTTOM ? Math.min(Math.max(0, bottomFlowerCount), FLOWER.span) : 0;
   const cap0 = g.cols;
   const cap1 = g.cols - row1Start;
   /** @type {Array<{x:number, y:number, row:number}>} */
@@ -138,18 +160,22 @@ export function riverPositions(position, count, bottomFlowerCount = 0) {
 }
 
 // ── 動作列 ──────────────────────────────────────────────────────────
-/** 可以吃、碰、槓、胡（或搶槓）時，把那張牌放大顯示在桌面上方中央（參考畫面的位置與大小）。 */
-export const CLAIM_SPOTLIGHT = Object.freeze({ cx: 575, cy: 206, r: 74, tileW: 78, tileH: 102 });
+/**
+ * 可以吃、碰、槓、胡（或搶槓）時，把那張牌放大顯示在桌面上方中央。
+ * 參考畫面：外圈半徑 77.5（圈線 3 px 畫在 r = 76），牌 78×103。
+ */
+export const CLAIM_SPOTLIGHT = Object.freeze({ cx: 575, cy: 206, r: 76, tileW: 78, tileH: 103 });
 
+/** 參考畫面：圓鈕直徑 102、中心 y 489.5，間距 180；取消 986..1085 × 468..511。 */
 export const ACTION_BAR = Object.freeze({
   top: 427,
   bottom: 550,
   centerY: 490,
-  radius: 48,
+  radius: 51,
   order: Object.freeze(['chow', 'pong', 'kong', 'ready', 'win']),
   x: Object.freeze({ chow: 137, pong: 317, kong: 497, ready: 676, win: 856 }),
   labels: Object.freeze({ chow: '吃', pong: '碰', kong: '槓', ready: '聽' }),
-  cancel: Object.freeze({ cx: 1035, cy: 490, w: 84, h: 40 }),
+  cancel: Object.freeze({ cx: 1035.5, cy: 489.5, w: 100, h: 44 }),
   /** 選吃／槓組合時取代五顆按鈕，放在動作列中間（不蓋到倒數）。 */
   variants: Object.freeze({ top: 465, h: 50, gap: 14 }),
   hintY: 447,
@@ -184,13 +210,87 @@ export const STATUS_BAR = Object.freeze({
   windBadge: Object.freeze({ x: 1058, y: 678, w: 82, h: 27 }),
 });
 
-// ── 座位徽章（本沙盒設計，無人物）────────────────────────────────────
-export const BADGES = Object.freeze([
+// ── 三家人物、名牌、所在地 ──────────────────────────────────────────
+/**
+ * 依畫面位置（1 右、2 上、3 左）。
+ *   - avatar：頭像頭部的圓心與半徑，對齊參考畫面三個人物的頭部（左 60..160 × 130..260、
+ *     上 515..640 × 10..130、右 990..1120 × 110..250），身體往下延伸、被桌框蓋住。
+ *   - location：所在地標籤，右邊那家量自參考畫面（978..1073 × 330..355），左邊左右對稱，上方放在名牌下。
+ *   - plate：名牌（風位、名字、分數），本沙盒設計。
+ */
+export const SEAT_SPOTS = Object.freeze([
   null,
-  Object.freeze({ cx: 1060, cy: 260, r: 28 }),
-  Object.freeze({ cx: 575, cy: 60, r: 28 }),
-  Object.freeze({ cx: 90, cy: 230, r: 28 }),
+  Object.freeze({
+    avatar: Object.freeze({ cx: 1058, cy: 184, r: 54 }),
+    location: Object.freeze({ x: 978, y: 330, w: 95, h: 25 }),
+    plate: Object.freeze({ x: 990, y: 362, w: 150, h: 52 }),
+  }),
+  Object.freeze({
+    avatar: Object.freeze({ cx: 575, cy: 84, r: 46 }),
+    location: Object.freeze({ x: 640, y: 118, w: 95, h: 25 }),
+    plate: Object.freeze({ x: 640, y: 62, w: 150, h: 52 }),
+  }),
+  Object.freeze({
+    avatar: Object.freeze({ cx: 106, cy: 198, r: 52 }),
+    location: Object.freeze({ x: 77, y: 330, w: 95, h: 25 }),
+    plate: Object.freeze({ x: 10, y: 362, w: 150, h: 52 }),
+  }),
 ]);
+
+// ── 桌上的莊家標記 ──────────────────────────────────────────────────
+/**
+ * 依莊家的畫面位置：對家坐莊時量自參考畫面（766..805 × 262..296，指向莊家的 ▲ 在 y ≈ 252）。
+ * 其他三家放在各自左手邊、桌面上不與牌河牌牆重疊的位置；自己坐莊時狀態列另有「莊」。
+ * @type {ReadonlyArray<{cx:number, cy:number, arrow:'up'|'down'|'left'|'right'|null}>}
+ */
+const DEALER_SPOTS = [
+  { cx: 360, cy: 423, arrow: null },
+  { cx: 800, cy: 425, arrow: 'right' },
+  { cx: 785.5, cy: 279, arrow: 'up' },
+  { cx: 360, cy: 285, arrow: 'left' },
+];
+export const DEALER_MARKER = Object.freeze({ w: 38, h: 29, depth: 5, spots: Object.freeze(DEALER_SPOTS.map((s) => Object.freeze(s))) });
+
+// ── 快速聊天 ────────────────────────────────────────────────────────
+/**
+ * 聊天鈕：參考畫面左上（中心約 (42, 156)、半徑約 38，半透明，疊在左邊人物旁）。點開後在右側列出短句，
+ * 選一句就在說話那家旁邊冒出對話框。對話框位置是本沙盒設計：三家在頭像旁、不蓋到牌；
+ * 觀看者自己說的話在聊天鈕正上方（頂列與聊天鈕之間的空位）。
+ */
+export const CHAT = Object.freeze({
+  button: Object.freeze({ cx: 42, cy: 156, r: 34 }),
+  menu: Object.freeze({ x: 84, y: 100, w: 168, rowH: 34, pad: 8 }),
+  bubbleH: 34,
+  /** 對話框尾巴尖端（依畫面位置）與框身在尖端的哪一側 */
+  bubbles: Object.freeze([
+    Object.freeze({ x: 42, y: 118, side: 'above' }),
+    Object.freeze({ x: 1002, y: 150, side: 'left' }),
+    Object.freeze({ x: 527, y: 70, side: 'left' }),
+    Object.freeze({ x: 160, y: 176, side: 'right' }),
+  ]),
+});
+
+/**
+ * 對話框框身（尾巴尖端在 CHAT.bubbles[position]，框身不超出畫面）。
+ * @param {number} position 畫面位置
+ * @param {number} w 框身寬度
+ * @returns {Rect & {tail:{x:number, y:number}}}
+ */
+export function chatBubbleRect(position, w) {
+  const a = CHAT.bubbles[position] ?? CHAT.bubbles[0];
+  const h = CHAT.bubbleH;
+  const gap = 10;
+  let x = a.x + gap;
+  let y = a.y - h / 2;
+  if (a.side === 'above') {
+    x = a.x - 22;
+    y = a.y - gap - h;
+  } else if (a.side === 'left') {
+    x = a.x - gap - w;
+  }
+  x = Math.max(6, Math.min(WIDTH - 6 - w, x));
+  return { x, y, w, h, tail: { x: a.x, y: a.y } };
+}
 
 // ── 對手牌架 ────────────────────────────────────────────────────────
 /** 上方牌架：牌背 x = 396 + 24.75 × 槽位，另放那張在 x = 352。 */
@@ -224,6 +324,102 @@ export function rackSlot(position, t) {
   const w = SIDE_RACK.baseW * scale;
   const h = SIDE_RACK.baseH * scale;
   return { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, scale };
+}
+
+// ── 牌桌 ────────────────────────────────────────────────────────────
+/**
+ * 桌面（參考畫面量得）：桌框頂邊 182..201、桌面從 202 開始；左右內緣 x = 255 ∓ 0.73 (y − 230) 往畫面下方延伸，
+ * 桌框寬約 35（外緣斜率 0.768）。四角都延伸到畫面外（下緣 720）。
+ */
+export const TABLE = Object.freeze({
+  felt: Object.freeze([[275.4, 202], [873.6, 202], [1251.7, 720], [-102.7, 720]].map((p) => Object.freeze(p))),
+  rim: Object.freeze([[263.4, 182], [886.6, 182], [1296.5, 720], [-146.5, 720]].map((p) => Object.freeze(p))),
+  cornerRadius: 22,
+});
+
+// ── 牌牆 ────────────────────────────────────────────────────────────
+/**
+ * 四面牌牆，每面 18 墩、每墩上下兩張（參考畫面量得）。墩序 j 從牆主人的右手端數起（從上往下看順時針）：
+ *   - 上方：j = 0 在左端，x = 326 + 14.9 j，寬 13.6；最上層牌背 16 px，每張牌的側邊 7 px，墩底 y = 246。
+ *   - 下方：j = 0 在右端，x = 910 − 20 j（左端 570），寬 18.4；牌背 20 px，側邊 8 px，墩底 y = 514。
+ *   - 左方：沿斜線的長條，牌背左緣 x = 254 − 0.657 (y − 330)、寬 18；每墩沿 y 佔 7.67 px，
+ *     j = 0 在近端（下方，牌背下緣 y = 441.5），看得到朝桌心那一側（牌背往下平移 6 px／張）。
+ *   - 右方：參考畫面上已摸完，依左牆對稱：牌背右緣 x = 896 + 0.657 (y − 330)，
+ *     排法與上下兩面一樣是風車式（上牆偏左、下牆偏右、左牆偏下 → 右牆偏上），j = 0 在遠端（上方，y = 249）。
+ * 每張牌的側邊上段是牌背色（40%）、下段是牌面色；只剩一張的墩畫成下層那張。
+ */
+export const WALL = Object.freeze({
+  stacks: 18,
+  backShare: 0.4,
+  top: Object.freeze({ x0: 326, dx: 14.9, w: 13.6, base: 246, face: 16, tile: 7 }),
+  bottom: Object.freeze({ x0: 910, dx: -20, w: 18.4, base: 514, face: 20, tile: 8 }),
+  side: Object.freeze({ slope: 0.657, face: 18, tile: 6, pitch: 7.67 }),
+  left: Object.freeze({ edgeAt330: 254, nearY: 441.5 }),
+  right: Object.freeze({ edgeAt330: 896, farY: 249 }),
+});
+
+/**
+ * @typedef {{points: number[][], tone: 'face'|'back'|'cream', layer: number}} WallPart
+ *   tone：face = 最上層牌背、back = 側邊的牌背段、cream = 側邊的牌面段；layer：屬於這墩還在的第幾張（0 = 上層）
+ */
+
+/**
+ * 一墩牌的多邊形（純幾何，畫面照畫）。
+ * @param {number} position 畫面位置 0 下、1 右、2 上、3 左
+ * @param {number} j 墩序 0..17
+ * @param {number} count 這墩還有幾張（1 或 2）
+ * @returns {{parts: WallPart[], bounds: Rect}}
+ */
+export function wallStackShape(position, j, count) {
+  const n = count >= 2 ? 2 : 1;
+  /** @type {WallPart[]} */
+  const parts = [];
+  /** 側邊（每張 tile px）由上往下，每張都是牌背段＋牌面段。 */
+  const edgeBands = (/** @type {number} */ tile) => {
+    const back = tile * WALL.backShare;
+    /** @type {Array<{a:number, b:number, tone:'back'|'cream', layer:number}>} */
+    const bands = [];
+    for (let k = 0; k < n; k++) {
+      const top = k * tile;
+      bands.push({ a: top, b: top + back, tone: 'back', layer: k });
+      bands.push({ a: top + back, b: top + tile, tone: 'cream', layer: k });
+    }
+    return bands;
+  };
+  if (position === POSITION.TOP || position === POSITION.BOTTOM) {
+    const g = position === POSITION.TOP ? WALL.top : WALL.bottom;
+    const x = g.x0 + g.dx * j;
+    const y = g.base - g.face - n * g.tile;
+    const rect = (/** @type {number} */ y0, /** @type {number} */ y1) => [[x, y0], [x + g.w, y0], [x + g.w, y1], [x, y1]];
+    parts.push({ points: rect(y, y + g.face), tone: 'face', layer: 0 });
+    for (const band of edgeBands(g.tile)) {
+      parts.push({ points: rect(y + g.face + band.a, y + g.face + band.b), tone: band.tone, layer: band.layer });
+    }
+    return { parts, bounds: { x, y, w: g.w, h: g.base - y } };
+  }
+  const S = WALL.side;
+  const left = position === POSITION.LEFT;
+  // 牌背沿 y 的範圍（兩張高的墩）
+  const y0 = left ? WALL.left.nearY - (j + 1) * S.pitch : WALL.right.farY + j * S.pitch;
+  const y1 = y0 + S.pitch;
+  const dy = (2 - n) * S.tile; // 只剩一張：整墩往下沉一張的厚度
+  /** 牌背靠桌框那一側的邊線 x（左牆是左緣，右牆是右緣） */
+  const outer = (/** @type {number} */ y) => (left ? WALL.left.edgeAt330 - S.slope * (y - 330) : WALL.right.edgeAt330 + S.slope * (y - 330));
+  const inner = (/** @type {number} */ y) => outer(y) + (left ? S.face : -S.face);
+  parts.push({ points: [[outer(y0), y0 + dy], [inner(y0), y0 + dy], [inner(y1), y1 + dy], [outer(y1), y1 + dy]], tone: 'face', layer: 0 });
+  for (const band of edgeBands(S.tile)) {
+    const a = dy + band.a;
+    const b = dy + band.b;
+    // 朝桌心的側面：牌背內緣往下平移
+    parts.push({ points: [[inner(y0), y0 + a], [inner(y1), y1 + a], [inner(y1), y1 + b], [inner(y0), y0 + b]], tone: band.tone, layer: band.layer });
+    // 朝畫面的端面（被較近的墩蓋住，只有最近那墩看得到）
+    parts.push({ points: [[outer(y1), y1 + a], [inner(y1), y1 + a], [inner(y1), y1 + b], [outer(y1), y1 + b]], tone: band.tone, layer: band.layer });
+  }
+  const xs = parts.flatMap((p) => p.points.map((q) => q[0]));
+  const ys = parts.flatMap((p) => p.points.map((q) => q[1]));
+  const bx = Math.min(...xs);
+  const by = Math.min(...ys);
+  return { parts, bounds: { x: bx, y: by, w: Math.max(...xs) - bx, h: Math.max(...ys) - by } };
 }
 
 /** 對手副露第 k 組的中心點（佔三個槽位）。 */

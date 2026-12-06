@@ -16,6 +16,7 @@ import { isComplete, waitingKinds } from './analysis.js';
 import { Rng } from './rng.js';
 import { computePayments, dealerTaiFor, scoreFlowerWin, scoreWin } from './scoring.js';
 import { TILE_COUNT, compareTiles, countsOfIds, kindOf, rankOf } from './tiles.js';
+import { rollDice, wallBreak } from './wall.js';
 
 /** @typedef {import('./contracts.js').Action} Action */
 /** @typedef {import('./contracts.js').DecisionRequest} DecisionRequest */
@@ -166,6 +167,9 @@ export class HandEngine {
       tiles = new Rng(this.seed).shuffle(Array.from({ length: TILE_COUNT }, (_, i) => i));
     }
     this.wall = { tiles, head: 0, tail: tiles.length, kongs: 0 };
+    /** 莊家擲的三顆骰子，決定牌牆從哪裡開門（只影響桌上牌牆的畫法，不影響誰拿到哪張牌）。 */
+    this.dice = rollDice(this.seed);
+    this.wallBreak = wallBreak(dealer, this.dice);
   }
 
   // ---------------------------------------------------------------- 牌牆
@@ -901,7 +905,11 @@ export class HandEngine {
       viewer,
       phase: this.phase,
       turnSeat: this.turnSeat,
-      wall: { remaining: this.remaining, drawable: this.drawable, reserve: this.reserve },
+      wall: {
+        remaining: this.remaining, drawable: this.drawable, reserve: this.reserve,
+        total: this.wall.tiles.length, head: this.wall.head, tail: this.wall.tail,
+        dice: this.dice.slice(), breakSeat: this.wallBreak.breakSeat, breakStack: this.wallBreak.breakStack,
+      },
       seats,
       lastDiscard,
       request: viewer >= 0 ? this.requestFor(viewer) : null,

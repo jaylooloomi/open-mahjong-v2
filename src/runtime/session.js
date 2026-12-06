@@ -8,8 +8,15 @@
  *   headless：不繪製 + 全速 + 人類座位由電腦代打
  * 牌局本身（Match、HandEngine）在切換前後是同一個物件，不會重開。
  */
+import { CHAT_PHRASES } from '../core/contracts.js';
 import { idleHumanUi } from './human.js';
 import { Gate, sleep } from './scheduler.js';
+
+/** 別家吃碰槓聽時在頭像旁冒出的喊聲 */
+const CALLOUTS = Object.freeze({ chow: '吃！', pong: '碰！', kong: '槓！', concealedKong: '槓！', addedKong: '槓！', ready: '聽！' });
+/** 對話框停留時間（毫秒） */
+const CHAT_BUBBLE_MS = 2600;
+const CALLOUT_MS = 1500;
 
 /** @typedef {import('../core/contracts.js').Action} Action */
 /** @typedef {import('../core/contracts.js').DecisionRequest} DecisionRequest */
@@ -125,6 +132,11 @@ export class Session {
     this.toastText = null;
     /** @type {unknown} */
     this.toastHandle = null;
+    /** 快速聊天：短句選單是否打開、目前的對話框 */
+    this.chatOpen = false;
+    /** @type {Array<{id:number, seat:number, text:string}>} */
+    this.bubbles = [];
+    this.bubbleSerial = 0;
     /** @type {(() => void)|null} */
     this.continueWaiter = null;
     /** @type {Error|null} */
@@ -278,6 +290,11 @@ export class Session {
    * @param {HitTarget} hit
    */
   handleHit(hit) {
+    // 聊天選單打開時，點其他地方先把它收起來（點到的按鈕照常作用）
+    if (this.chatOpen && hit?.kind !== 'chat' && hit?.kind !== 'chatPhrase') {
+      this.chatOpen = false;
+      this.refresh();
+    }
     if (!hit) return;
     switch (hit.kind) {
       case 'top':
@@ -295,6 +312,18 @@ export class Session {
         if (this.waitingFor === 'matchEnd') this.continueWaiter?.();
         this.refresh();
         return;
+      case 'chat':
+        this.chatOpen = !this.chatOpen;
+        this.refresh();
+        return;
+      case 'chatPhrase': {
+        this.chatOpen = false;
+        const text = CHAT_PHRASES[hit.index];
+        const seat = this.config.humanSeat ?? this.config.viewer;
+        if (text && seat != null && seat >= 0) this.say(seat, text);
+        else this.refresh();
+        return;
+      }
       default:
         this.human?.handleHit(hit);
     }
@@ -330,6 +359,21 @@ export class Session {
       this.refresh();
     }, ms);
     this.refresh();
+  }
+
+  /**
+   * 在某家旁邊冒出對話框，ms 毫秒後消失（同一家的新對話框取代舊的）。
+   * @param {number} seat @param {string} text @param {number} [ms] @param {boolean} [redraw] false = 由呼叫者畫
+   */
+  say(seat, text, ms = CHAT_BUBBLE_MS, redraw = true) {
+    const id = ++this.bubbleSerial;
+    this.bubbles = [...this.bubbles.filter((b) => b.seat !== seat), { id, seat, text }];
+    this.clock.setTimeout(() => {
+      const before = this.bubbles.length;
+      this.bubbles = this.bubbles.filter((b) => b.id !== id);
+      if (this.bubbles.length !== before) this.refresh();
+    }, ms);
+    if (redraw) this.refresh();
   }
 
   /** @param {(type: string) => void} fn */
@@ -368,6 +412,7 @@ export class Session {
       paused: this.gate.paused,
       speedLabel: `${this.speed}×`,
       discardAnimation: null,
+      chat: { open: this.chatOpen, bubbles: this.bubbles.map((b) => ({ seat: b.seat, text: b.text })) },
     };
   }
 
@@ -528,11 +573,26 @@ export class Session {
     }
     this.lastEvents = events;
     if (this.view.needsFrames !== false) {
+      this.callouts(events);
       const frame = /** @type {Frame} */ (this.frame());
       await this.view.present(frame, events);
     }
     this.check(signal);
     return events;
+  }
+
+  /**
+   * 別家吃、碰、槓、聽時在頭像旁喊一聲（自己的動作不喊；跟這次事件同一格畫面畫出）。
+   * @private @param {GameEvent[]} events
+   */
+  callouts(events) {
+    if (this.mode !== 'rendered') return;
+    const viewer = this.config.viewer;
+    for (const e of events) {
+      const text = CALLOUTS[/** @type {keyof typeof CALLOUTS} */ (e.type)];
+      if (!text || e.seat == null || e.seat === viewer || (viewer < 0 && e.seat === 0)) continue;
+      this.say(e.seat, text, CALLOUT_MS, false);
+    }
   }
 
   /** @private @param {HandResult} result */

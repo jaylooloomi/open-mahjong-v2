@@ -32,6 +32,9 @@ export const ACTION = Object.freeze({
   PASS: 'pass',
 });
 
+/** 快速聊天的固定短句（runtime 依序號送出，畫面列成選單）。 */
+export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡了', '好牌！', '手氣真好', '再來一將', '謝謝放槍～']);
+
 /**
  * @typedef {(
  *   {type:'discard', tile:number, ready?:boolean} |
@@ -156,11 +159,26 @@ export const ACTION = Object.freeze({
  */
 
 /**
+ * 牌牆。牌牆第 i 張（0 最先被摸）放在開門後第 ⌊i/2⌋ 墩；head ≤ i < tail 的牌還在桌上，
+ * i ≥ tail − reserve 的是留牌。畫面用 core/wall.js 的 wallStacks() 換算成四面牌牆的每一墩。
+ * @typedef {Object} WallView
+ * @property {number} remaining   還在牌牆上的張數（含留牌）
+ * @property {number} drawable    還能摸的張數（畫面上的剩餘牌數）= remaining − reserve
+ * @property {number} reserve     留牌張數（16 + 槓數）
+ * @property {number} total       牌牆總張數（144）
+ * @property {number} head        下一張從牌頭摸的牌在牌牆的位置
+ * @property {number} tail        牌尾（補花、槓從 tail − 1 往回取）
+ * @property {number[]} dice      莊家擲的三顆骰子
+ * @property {number} breakSeat   開門的那面牌牆在誰面前
+ * @property {number} breakStack  牌頭第一墩在那面牌牆的序號（從牆主人右手端數）
+ */
+
+/**
  * @typedef {Object} Observation
  * @property {number} viewer            觀看座位；-1 = 旁觀（全部公開）
  * @property {'deal'|'turn'|'claim'|'robKong'|'end'} phase
  * @property {number} turnSeat          目前行動的座位
- * @property {{remaining:number, drawable:number, reserve:number}} wall  drawable = 還能摸的張數（畫面上的剩餘牌數）
+ * @property {WallView} wall
  * @property {SeatView[]} seats         依座位編號 0..3
  * @property {{seat:number, tile:number}|null} lastDiscard  最近一張仍在牌河上的捨牌
  * @property {DecisionRequest|null} request   viewer 目前要做的決定
@@ -189,6 +207,8 @@ export const ACTION = Object.freeze({
  * @property {boolean} paused
  * @property {string} speedLabel
  * @property {{tile:number, fromSeat:number, progress:number}|null} discardAnimation  捨牌飛行動畫（0..1）
+ * @property {{open:boolean, bubbles:Array<{seat:number, text:string}>}} [chat]
+ *   快速聊天：open = 短句選單打開；bubbles = 目前在各家旁邊的對話框（自己說的話、別家吃碰槓聽的喊聲）
  */
 
 /**
@@ -207,6 +227,8 @@ export const ACTION = Object.freeze({
  *   {kind:'top', id:'autoPlay'|'scoreboard'|'settings'|'mode'|'pause'} |
  *   {kind:'settlementNext'} |
  *   {kind:'closePanel'} |
+ *   {kind:'chat'} |
+ *   {kind:'chatPhrase', index:number} |
  *   null
  * )} HitTarget
  */

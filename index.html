@@ -1109,6 +1109,271 @@ function effectiveTiles(counts, need, unseen = null) {
 }
 
 });
+// ── src/core/contracts.js
+define("src/core/contracts.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "PHASE": { enumerable: true, get: () => PHASE },
+  "ACTION": { enumerable: true, get: () => ACTION },
+  "CHAT_PHRASES": { enumerable: true, get: () => CHAT_PHRASES },
+});
+// @ts-check
+/**
+ * 邏輯層與渲染層之間的資料契約（只有型別說明與常數，沒有執行邏輯）。
+ *
+ * 規則：
+ *   - src/core、src/ai 只產生這些純資料，不碰 DOM、計時器或畫布。
+ *   - src/view 只讀這些資料產生畫面，不修改牌局狀態。
+ *   - 兩邊透過 runtime 層組裝，實作由 DI 容器注入（見 src/di）。
+ *
+ * 座位 seat 是 0..3 的固定編號，行牌順序 0→1→2→3→0（逆時針）。
+ * 對觀看者 viewer 而言：下家 = (viewer+1)%4 坐右邊，對家 = (viewer+2)%4 坐上方，
+ * 上家 = (viewer+3)%4 坐左邊。畫面相對位置 = (seat - viewer + 4) % 4：0 下、1 右、2 上、3 左。
+ */
+
+const PHASE = Object.freeze({
+  DEAL: 'deal',
+  TURN: 'turn',
+  CLAIM: 'claim',
+  ROB_KONG: 'robKong',
+  END: 'end',
+});
+
+const ACTION = Object.freeze({
+  DISCARD: 'discard',
+  TSUMO: 'tsumo',
+  CONCEALED_KONG: 'concealedKong',
+  ADDED_KONG: 'addedKong',
+  RON: 'ron',
+  PONG: 'pong',
+  KONG: 'kong',
+  CHOW: 'chow',
+  PASS: 'pass',
+});
+
+/** 快速聊天的固定短句（runtime 依序號送出，畫面列成選單）。 */
+const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡了', '好牌！', '手氣真好', '再來一將', '謝謝放槍～']);
+
+/**
+ * @typedef {(
+ *   {type:'discard', tile:number, ready?:boolean} |
+ *   {type:'tsumo'} |
+ *   {type:'concealedKong', kind:number} |
+ *   {type:'addedKong', kind:number} |
+ *   {type:'ron'} |
+ *   {type:'pong'} |
+ *   {type:'kong'} |
+ *   {type:'chow', base:number} |
+ *   {type:'pass'}
+ * )} Action
+ * discard 的 ready=true 表示打出這張牌同時宣告聽牌。
+ * chow 的 base 是順子最小的牌種，例如吃成 345 萬時 base = 2（3m 的牌種）。
+ * kong 是槓別人打出的牌（明槓）；concealedKong 暗槓；addedKong 加槓（補槓）。
+ */
+
+/**
+ * @typedef {Object} DecisionRequest
+ * @property {'turn'|'claim'|'robKong'} kind  turn：自己摸牌或吃碰後；claim：別人打牌後；robKong：別人加槓時可搶槓
+ * @property {number} seat
+ * @property {Action[]} options               所有合法動作（含 pass，turn 時不含 pass）
+ * @property {number|null} tile               claim / robKong 時可取的那張牌 id
+ * @property {number|null} fromSeat           claim / robKong 時出牌或加槓的座位
+ * @property {number[]} forbiddenDiscards     吃碰後不能打的牌 id（已從 options 排除，供畫面標示）
+ */
+
+/**
+ * @typedef {Object} MeldView
+ * @property {'chow'|'pong'|'kong'} type
+ * @property {'exposed'|'concealed'|'added'|null} kong  槓的種類；非槓為 null
+ * @property {(number|null)[]} tiles  實體牌 id，順序即畫面由左到右；null = 對其他人蓋住的暗槓牌
+ * @property {number|null} claimedTile  從別人取得的那張牌 id（暗槓為 null）
+ * @property {number|null} fromSeat     那張牌來自哪個座位
+ */
+
+/**
+ * @typedef {Object} DiscardView
+ * @property {number} tile
+ * @property {boolean} claimed        已被吃碰槓胡拿走（畫面上通常不再顯示或淡化）
+ * @property {boolean} readyDeclared  打這張時宣告聽牌（畫面可橫放或標記）
+ */
+
+/**
+ * @typedef {Object} SeatView
+ * @property {number} seat
+ * @property {string} name
+ * @property {number} wind              門風 0 東 1 南 2 西 3 北
+ * @property {boolean} isDealer
+ * @property {number} score             本將累計輸贏
+ * @property {number} concealedCount    暗手張數（含剛摸到的牌）
+ * @property {number[]|null} hand       暗手實體 id（已排序，不含 drawn）；看不到時為 null
+ * @property {number|null} drawn        剛摸到的牌 id（只有自己或公開時可見）
+ * @property {boolean} hasDrawnTile     是否有一張分開放的「剛摸／待打」牌（所有人可見，供版面留空位）
+ * @property {MeldView[]} melds         明牌組，依成立順序
+ * @property {number[]} flowers         花牌 id，依取得順序
+ * @property {DiscardView[]} discards   牌河，依打出順序
+ * @property {{declared:boolean, earth:boolean}} ready  是否已宣告聽牌；earth = 地聽
+ * @property {boolean} autoPlay         是否由電腦代打
+ */
+
+/**
+ * @typedef {Object} TaiItem
+ * @property {string} name   台數名稱，例如「門清自摸」「碰碰胡」
+ * @property {number} tai
+ */
+
+/**
+ * @typedef {Object} Payment
+ * @property {number} from
+ * @property {number} to
+ * @property {number} tai       這筆付款的總台數（含莊家台）
+ * @property {number} amount    底 + 台 × 台價
+ */
+
+/**
+ * @typedef {Object} HandResult
+ * @property {'win'|'draw'} type
+ * @property {number|null} winner
+ * @property {'tsumo'|'ron'|'robKong'|'eightFlowers'|'robFlower'|null} winType
+ * @property {number|null} loser        放槍、被搶槓或被七搶一的座位；自摸為 null
+ * @property {number|null} tile         胡的那張牌 id
+ * @property {TaiItem[]} items          不含莊家台的牌型明細
+ * @property {number} tai               items 合計
+ * @property {number} dealerTai         莊家與連莊台（1 + 2×連莊數），莊家有參與的那筆付款才加
+ * @property {Payment[]} payments
+ * @property {number[]} deltas          四家這局輸贏
+ * @property {Array<{hand:number[], melds:MeldView[], flowers:number[]}>} revealed  四家亮牌
+ */
+
+/**
+ * @typedef {Object} HistoryEntry
+ * @property {number} handNumber
+ * @property {number} roundWind
+ * @property {number} roundHand
+ * @property {number} dealer
+ * @property {number} dealerStreak
+ * @property {'win'|'draw'} type
+ * @property {number|null} winner
+ * @property {number|null} loser
+ * @property {string|null} winType
+ * @property {number} tai
+ * @property {number[]} deltas
+ */
+
+/**
+ * @typedef {Object} MatchView
+ * @property {string[]} names
+ * @property {number[]} scores           本將累計
+ * @property {number} startingChips      起始籌碼（畫面顯示 籌碼 = 起始 + 累計）
+ * @property {number} handNumber         第幾局（1 起算）
+ * @property {number} roundWind          圈風 0 東..3 北
+ * @property {number} roundHand          這一圈的第幾局 0..3（東局、南局、西局、北局）
+ * @property {number} dealer
+ * @property {number} dealerStreak       連莊數
+ * @property {number} base               底
+ * @property {number} perTai             每台
+ * @property {number} roundsTotal        這一將共幾圈
+ * @property {boolean} over
+ * @property {string} seed
+ * @property {HistoryEntry[]} history
+ */
+
+/**
+ * 牌牆。牌牆第 i 張（0 最先被摸）放在開門後第 ⌊i/2⌋ 墩；head ≤ i < tail 的牌還在桌上，
+ * i ≥ tail − reserve 的是留牌。畫面用 core/wall.js 的 wallStacks() 換算成四面牌牆的每一墩。
+ * @typedef {Object} WallView
+ * @property {number} remaining   還在牌牆上的張數（含留牌）
+ * @property {number} drawable    還能摸的張數（畫面上的剩餘牌數）= remaining − reserve
+ * @property {number} reserve     留牌張數（16 + 槓數）
+ * @property {number} total       牌牆總張數（144）
+ * @property {number} head        下一張從牌頭摸的牌在牌牆的位置
+ * @property {number} tail        牌尾（補花、槓從 tail − 1 往回取）
+ * @property {number[]} dice      莊家擲的三顆骰子
+ * @property {number} breakSeat   開門的那面牌牆在誰面前
+ * @property {number} breakStack  牌頭第一墩在那面牌牆的序號（從牆主人右手端數）
+ */
+
+/**
+ * @typedef {Object} Observation
+ * @property {number} viewer            觀看座位；-1 = 旁觀（全部公開）
+ * @property {'deal'|'turn'|'claim'|'robKong'|'end'} phase
+ * @property {number} turnSeat          目前行動的座位
+ * @property {WallView} wall
+ * @property {SeatView[]} seats         依座位編號 0..3
+ * @property {{seat:number, tile:number}|null} lastDiscard  最近一張仍在牌河上的捨牌
+ * @property {DecisionRequest|null} request   viewer 目前要做的決定
+ * @property {HandResult|null} result
+ * @property {MatchView} match
+ */
+
+/**
+ * 給畫面層的介面狀態（由 runtime 的人類控制器維護，畫面只讀）。
+ * @typedef {Object} UiState
+ * @property {'rendered'|'headless'} mode
+ * @property {number|null} selectedTile   手牌中被選起（上浮）的牌 id
+ * @property {number|null} hoverTile
+ * @property {'none'|'main'|'variants'|'ready'} promptMode
+ *   none：沒有動作列；main：顯示 吃碰槓聽胡＋取消；variants：顯示吃或槓的選項；ready：正在選要打哪張來宣告聽牌
+ * @property {{chow:boolean, pong:boolean, kong:boolean, ready:boolean, win:boolean, winLabel:'胡'|'自摸', cancel:boolean}} buttons
+ * @property {Array<{id:string, label:string, kinds:number[], action:Action}>} variants  吃／槓的可選組合
+ * @property {Array<{tile:number, waits:Array<{kind:number, remaining:number}>}>} readyCandidates  打出後可聽牌的牌與聽張
+ * @property {number[]} selectableTiles   目前可點選打出的手牌 id
+ * @property {{seat:number, seconds:number}|null} timer
+ * @property {boolean} autoPlay           代打
+ * @property {boolean} showScoreboard     戰況面板
+ * @property {boolean} showSettings
+ * @property {{result:HandResult, countdown:number|null}|null} settlement  局末結算面板
+ * @property {string|null} toast          短暫提示文字
+ * @property {boolean} paused
+ * @property {string} speedLabel
+ * @property {{tile:number, fromSeat:number, progress:number}|null} discardAnimation  捨牌飛行動畫（0..1）
+ * @property {{open:boolean, bubbles:Array<{seat:number, text:string}>}} [chat]
+ *   快速聊天：open = 短句選單打開；bubbles = 目前在各家旁邊的對話框（自己說的話、別家吃碰槓聽的喊聲）
+ */
+
+/**
+ * runtime 交給畫面層的一格畫面資料。
+ * @typedef {Object} Frame
+ * @property {Observation} observation
+ * @property {UiState} ui
+ */
+
+/**
+ * 畫面點擊結果（畫面層 hitTest 回傳，runtime 的人類控制器處理）。
+ * @typedef {(
+ *   {kind:'handTile', tile:number} |
+ *   {kind:'button', button:'chow'|'pong'|'kong'|'ready'|'win'|'cancel'} |
+ *   {kind:'variant', id:string} |
+ *   {kind:'top', id:'autoPlay'|'scoreboard'|'settings'|'mode'|'pause'} |
+ *   {kind:'settlementNext'} |
+ *   {kind:'closePanel'} |
+ *   {kind:'chat'} |
+ *   {kind:'chatPhrase', index:number} |
+ *   null
+ * )} HitTarget
+ */
+
+/**
+ * 畫面層實作的介面（NullView、CanvasView、TextView）。
+ * @typedef {Object} ViewPort
+ * @property {string} name
+ * @property {(frame: Frame, events: GameEvent[]) => (void|Promise<void>)} present  畫出最新狀態；可播放事件動畫，結束後 resolve
+ * @property {boolean} [needsFrames]  false 表示不需要 Frame（NullView），runtime 可略過組裝畫面資料
+ * @property {() => void} [dispose]
+ */
+
+/**
+ * 牌局事件（可序列化，寫入 NDJSON）。
+ * @typedef {Object} GameEvent
+ * @property {number} seq
+ * @property {string} type  handStart | deal | flower | draw | discard | ready | chow | pong | kong | concealedKong | addedKong | robKong | win | exhaustiveDraw | settlement | matchEnd | pass
+ * @property {number} [seat]
+ * @property {number} [tile]
+ * @property {Record<string, unknown>} [data]
+ */
+
+
+
+});
 // ── src/core/engine.js
 define("src/core/engine.js", function (exports, __require) {
 'use strict';
@@ -1134,6 +1399,7 @@ const { isComplete, waitingKinds } = __require("src/core/analysis.js");
 const { Rng } = __require("src/core/rng.js");
 const { computePayments, dealerTaiFor, scoreFlowerWin, scoreWin } = __require("src/core/scoring.js");
 const { TILE_COUNT, compareTiles, countsOfIds, kindOf, rankOf } = __require("src/core/tiles.js");
+const { rollDice, wallBreak } = __require("src/core/wall.js");
 
 /** @typedef {import('./contracts.js').Action} Action */
 /** @typedef {import('./contracts.js').DecisionRequest} DecisionRequest */
@@ -1284,6 +1550,9 @@ class HandEngine {
       tiles = new Rng(this.seed).shuffle(Array.from({ length: TILE_COUNT }, (_, i) => i));
     }
     this.wall = { tiles, head: 0, tail: tiles.length, kongs: 0 };
+    /** 莊家擲的三顆骰子，決定牌牆從哪裡開門（只影響桌上牌牆的畫法，不影響誰拿到哪張牌）。 */
+    this.dice = rollDice(this.seed);
+    this.wallBreak = wallBreak(dealer, this.dice);
   }
 
   // ---------------------------------------------------------------- 牌牆
@@ -2019,7 +2288,11 @@ class HandEngine {
       viewer,
       phase: this.phase,
       turnSeat: this.turnSeat,
-      wall: { remaining: this.remaining, drawable: this.drawable, reserve: this.reserve },
+      wall: {
+        remaining: this.remaining, drawable: this.drawable, reserve: this.reserve,
+        total: this.wall.tiles.length, head: this.wall.head, tail: this.wall.tail,
+        dice: this.dice.slice(), breakSeat: this.wallBreak.breakSeat, breakStack: this.wallBreak.breakStack,
+      },
       seats,
       lastDiscard,
       request: viewer >= 0 ? this.requestFor(viewer) : null,
@@ -2849,15 +3122,79 @@ function formatKinds(/** @type {Iterable<number>} */ kinds) {
 define("src/core/wall.js", function (exports, __require) {
 'use strict';
 Object.defineProperties(exports, {
+  "STACKS_PER_SIDE": { enumerable: true, get: () => STACKS_PER_SIDE },
+  "WALL_STACKS": { enumerable: true, get: () => WALL_STACKS },
+  "rollDice": { enumerable: true, get: () => rollDice },
+  "wallBreak": { enumerable: true, get: () => wallBreak },
+  "wallStacks": { enumerable: true, get: () => wallStacks },
   "buildWall": { enumerable: true, get: () => buildWall },
 });
 // @ts-check
 /**
- * 依劇本排牌牆：指定各家配牌、開局後依序摸到的牌、從牌尾補到的牌，其餘位置以種子洗亂補滿。
- * 產生的順序可直接交給 HandEngine 的 wallOrder（索引 0 先摸，補牌從尾端取）。
+ * 牌牆：
+ *   - buildWall 依劇本排牌牆：指定各家配牌、開局後依序摸到的牌、從牌尾補到的牌，其餘位置以種子洗亂補滿。
+ *     產生的順序可直接交給 HandEngine 的 wallOrder（索引 0 先摸，補牌從尾端取）。
+ *   - rollDice / wallBreak / wallStacks 把牌牆順序放回桌上的四面牌牆（每家 18 墩、每墩上下兩張），
+ *     讓畫面能畫出每一墩還剩幾張、哪些是留牌。
  */
 const { Rng } = __require("src/core/rng.js");
 const { TILE_COUNT, allocateIds, parseKinds } = __require("src/core/tiles.js");
+
+/** 每家面前一面牌牆的墩數（四家共 72 墩 = 144 張）。 */
+const STACKS_PER_SIDE = 18;
+const WALL_STACKS = 4 * STACKS_PER_SIDE;
+
+/**
+ * 莊家擲三顆骰子（同一個種子結果相同）。
+ * @param {string|number} seed
+ * @returns {number[]}
+ */
+function rollDice(seed) {
+  const rng = new Rng(`${seed}/dice`);
+  return [0, 1, 2].map(() => 1 + rng.int(6));
+}
+
+/**
+ * 開門位置：從莊家起逆時針數（莊家算 1），點數落在哪家就開那家的牌牆；
+ * 從那面牌牆的右手端數過「點數」墩，牌頭從下一墩開始，順時針往前摸，補牌從開門處往回取。
+ * @param {number} dealer
+ * @param {number[]} dice
+ * @returns {{sum:number, breakSeat:number, breakStack:number}} breakStack = 牌頭第一墩在開門那面牌牆的序號（18 = 下一面牌牆的第 0 墩）
+ */
+function wallBreak(dealer, dice) {
+  const sum = dice.reduce((a, b) => a + b, 0);
+  return { sum, breakSeat: (((dealer + sum - 1) % 4) + 4) % 4, breakStack: sum };
+}
+
+/**
+ * @typedef {Object} WallStack
+ * @property {number} seat        這面牌牆在誰面前
+ * @property {number} index       墩序 0..17，從牆主人的右手端往左手端（從上往下看是順時針）
+ * @property {Array<{wallIndex:number, reserved:boolean}>} tiles  還在的牌，上層在前；只剩一張時就是下層那張
+ */
+
+/**
+ * 四面牌牆每一墩目前的狀態（純函式）。牌牆第 i 張（索引 0 最先被摸）在開門後第 ⌊i/2⌋ 墩，偶數在上層。
+ * 牌頭 head ≤ i < 牌尾 tail 的牌還在；i ≥ tail − reserve 的是留牌（不能再摸）。
+ * @param {{head:number, tail:number, reserve:number, breakSeat:number, breakStack:number}} wall
+ * @returns {WallStack[][]} 依座位 0..3，每家 18 墩
+ */
+function wallStacks({ head, tail, reserve, breakSeat, breakStack }) {
+  const reserveFrom = tail - reserve;
+  return [0, 1, 2, 3].map((seat) => {
+    const offset = ((breakSeat - seat) % 4 + 4) % 4; // 從開門那面牌牆順時針數過去第幾面
+    return Array.from({ length: STACKS_PER_SIDE }, (_, index) => {
+      const ring = offset * STACKS_PER_SIDE + index;
+      const s = (((ring - breakStack) % WALL_STACKS) + WALL_STACKS) % WALL_STACKS;
+      /** @type {WallStack['tiles']} */
+      const tiles = [];
+      for (const wallIndex of [2 * s, 2 * s + 1]) {
+        if (wallIndex >= head && wallIndex < tail) tiles.push({ wallIndex, reserved: wallIndex >= reserveFrom });
+      }
+      return { seat, index, tiles };
+    });
+  });
+}
 
 /**
  * @typedef {Object} WallScript
@@ -4052,8 +4389,15 @@ Object.defineProperties(exports, {
  *   headless：不繪製 + 全速 + 人類座位由電腦代打
  * 牌局本身（Match、HandEngine）在切換前後是同一個物件，不會重開。
  */
+const { CHAT_PHRASES } = __require("src/core/contracts.js");
 const { idleHumanUi } = __require("src/runtime/human.js");
 const { Gate, sleep } = __require("src/runtime/scheduler.js");
+
+/** 別家吃碰槓聽時在頭像旁冒出的喊聲 */
+const CALLOUTS = Object.freeze({ chow: '吃！', pong: '碰！', kong: '槓！', concealedKong: '槓！', addedKong: '槓！', ready: '聽！' });
+/** 對話框停留時間（毫秒） */
+const CHAT_BUBBLE_MS = 2600;
+const CALLOUT_MS = 1500;
 
 /** @typedef {import('../core/contracts.js').Action} Action */
 /** @typedef {import('../core/contracts.js').DecisionRequest} DecisionRequest */
@@ -4169,6 +4513,11 @@ class Session {
     this.toastText = null;
     /** @type {unknown} */
     this.toastHandle = null;
+    /** 快速聊天：短句選單是否打開、目前的對話框 */
+    this.chatOpen = false;
+    /** @type {Array<{id:number, seat:number, text:string}>} */
+    this.bubbles = [];
+    this.bubbleSerial = 0;
     /** @type {(() => void)|null} */
     this.continueWaiter = null;
     /** @type {Error|null} */
@@ -4322,6 +4671,11 @@ class Session {
    * @param {HitTarget} hit
    */
   handleHit(hit) {
+    // 聊天選單打開時，點其他地方先把它收起來（點到的按鈕照常作用）
+    if (this.chatOpen && hit?.kind !== 'chat' && hit?.kind !== 'chatPhrase') {
+      this.chatOpen = false;
+      this.refresh();
+    }
     if (!hit) return;
     switch (hit.kind) {
       case 'top':
@@ -4339,6 +4693,18 @@ class Session {
         if (this.waitingFor === 'matchEnd') this.continueWaiter?.();
         this.refresh();
         return;
+      case 'chat':
+        this.chatOpen = !this.chatOpen;
+        this.refresh();
+        return;
+      case 'chatPhrase': {
+        this.chatOpen = false;
+        const text = CHAT_PHRASES[hit.index];
+        const seat = this.config.humanSeat ?? this.config.viewer;
+        if (text && seat != null && seat >= 0) this.say(seat, text);
+        else this.refresh();
+        return;
+      }
       default:
         this.human?.handleHit(hit);
     }
@@ -4374,6 +4740,21 @@ class Session {
       this.refresh();
     }, ms);
     this.refresh();
+  }
+
+  /**
+   * 在某家旁邊冒出對話框，ms 毫秒後消失（同一家的新對話框取代舊的）。
+   * @param {number} seat @param {string} text @param {number} [ms] @param {boolean} [redraw] false = 由呼叫者畫
+   */
+  say(seat, text, ms = CHAT_BUBBLE_MS, redraw = true) {
+    const id = ++this.bubbleSerial;
+    this.bubbles = [...this.bubbles.filter((b) => b.seat !== seat), { id, seat, text }];
+    this.clock.setTimeout(() => {
+      const before = this.bubbles.length;
+      this.bubbles = this.bubbles.filter((b) => b.id !== id);
+      if (this.bubbles.length !== before) this.refresh();
+    }, ms);
+    if (redraw) this.refresh();
   }
 
   /** @param {(type: string) => void} fn */
@@ -4412,6 +4793,7 @@ class Session {
       paused: this.gate.paused,
       speedLabel: `${this.speed}×`,
       discardAnimation: null,
+      chat: { open: this.chatOpen, bubbles: this.bubbles.map((b) => ({ seat: b.seat, text: b.text })) },
     };
   }
 
@@ -4572,11 +4954,26 @@ class Session {
     }
     this.lastEvents = events;
     if (this.view.needsFrames !== false) {
+      this.callouts(events);
       const frame = /** @type {Frame} */ (this.frame());
       await this.view.present(frame, events);
     }
     this.check(signal);
     return events;
+  }
+
+  /**
+   * 別家吃、碰、槓、聽時在頭像旁喊一聲（自己的動作不喊；跟這次事件同一格畫面畫出）。
+   * @private @param {GameEvent[]} events
+   */
+  callouts(events) {
+    if (this.mode !== 'rendered') return;
+    const viewer = this.config.viewer;
+    for (const e of events) {
+      const text = CALLOUTS[/** @type {keyof typeof CALLOUTS} */ (e.type)];
+      if (!text || e.seat == null || e.seat === viewer || (viewer < 0 && e.seat === 0)) continue;
+      this.say(e.seat, text, CALLOUT_MS, false);
+    }
   }
 
   /** @private @param {HandResult} result */
@@ -4673,6 +5070,342 @@ function summarize(result) {
 }
 
 });
+// ── src/view/avatar-painter.js
+define("src/view/avatar-painter.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "AVATAR_PALETTES": { enumerable: true, get: () => AVATAR_PALETTES },
+  "shade": { enumerable: true, get: () => shade },
+  "paintAvatar": { enumerable: true, get: () => paintAvatar },
+});
+// @ts-check
+/**
+ * 三家的原創動物頭像（貓、虎、兔、熊貓）：全部用圓、橢圓、弧線等幾何圖形畫成，
+ * 與參考畫面的人物無關。只在瀏覽器使用；畫在牌桌之前，桌框會蓋住下半身。
+ */
+const { roundRectPath } = __require("src/view/tile-painter.js");
+
+/** @typedef {{fur:string, furDark:string, muzzle:string, inner:string, nose:string, ink:string}} Palette */
+
+/** @type {Readonly<Record<string, Palette>>} */
+const AVATAR_PALETTES = Object.freeze({
+  cat: Object.freeze({ fur: '#aab5c3', furDark: '#7b8799', muzzle: '#f2f5f8', inner: '#f2b6c2', nose: '#e7849a', ink: '#252d38' }),
+  tiger: Object.freeze({ fur: '#f3a13f', furDark: '#d2741a', muzzle: '#fff4e2', inner: '#ffe0bd', nose: '#5b3420', ink: '#2c1a10' }),
+  rabbit: Object.freeze({ fur: '#f6f1ea', furDark: '#d6ccbf', muzzle: '#ffffff', inner: '#f7b9c9', nose: '#ef8fa8', ink: '#2e2a33' }),
+  panda: Object.freeze({ fur: '#f7f6f1', furDark: '#d5d3c8', muzzle: '#ffffff', inner: '#26262b', nose: '#1d1d22', ink: '#1b1b20' }),
+});
+
+/**
+ * 依比例調亮（amount > 0）或調暗（amount < 0）一個 #rrggbb 顏色。
+ * @param {string} hex
+ * @param {number} amount -1..1
+ */
+function shade(hex, amount) {
+  const n = Number.parseInt(hex.slice(1, 7), 16);
+  const target = amount < 0 ? 0 : 255;
+  const p = Math.min(1, Math.abs(amount));
+  const mix = (/** @type {number} */ c) => Math.round(c + (target - c) * p);
+  return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+}
+
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {{kind:string, outfit:string, cx:number, cy:number, r:number, mood?:string, active?:boolean, facing?:number}} a
+ *   facing：1 = 臉朝右（左邊那家看向桌心）、-1 = 朝左、0 = 正面
+ */
+function paintAvatar(ctx, a) {
+  const P = AVATAR_PALETTES[a.kind] ?? AVATAR_PALETTES.cat;
+  const { cx, cy, r } = a;
+  const f = (a.facing ?? 0) * r * 0.12;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  if (a.active) halo(ctx, cx, cy, r);
+  body(ctx, cx, cy, r, a.outfit ?? '#3d7f9e', f);
+  ears(ctx, a.kind, cx, cy, r, P);
+  head(ctx, cx, cy, r, P);
+  markings(ctx, a.kind, cx + f, cy, r, P);
+  face(ctx, a.kind, cx + f, cy, r, P, a.mood ?? 'normal');
+  ctx.restore();
+}
+
+/** 輪到這家時頭部後面的光暈。 */
+function halo(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ r) {
+  const g = ctx.createRadialGradient(cx, cy, r * 0.8, cx, cy, r * 1.55);
+  g.addColorStop(0, 'rgba(111,242,200,0.55)');
+  g.addColorStop(1, 'rgba(111,242,200,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 1.55, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, r * 0.05);
+  ctx.strokeStyle = 'rgba(111,242,200,0.9)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 1.1, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/** 上半身：圓肩上衣、V 領，胸前一枚小麻將牌徽章。 */
+function body(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ r, /** @type {string} */ outfit, /** @type {number} */ f) {
+  const top = cy + r * 0.74;
+  const bottom = cy + r * 3.6;
+  const w = r * 1.22;
+  const nx = cx + f * 0.5;
+  ctx.beginPath();
+  ctx.moveTo(nx - r * 0.42, top - r * 0.06);
+  ctx.quadraticCurveTo(cx - w, top, cx - w * 1.1, top + r * 0.8);
+  ctx.lineTo(cx - w * 1.2, bottom);
+  ctx.lineTo(cx + w * 1.2, bottom);
+  ctx.lineTo(cx + w * 1.1, top + r * 0.8);
+  ctx.quadraticCurveTo(cx + w, top, nx + r * 0.42, top - r * 0.06);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(cx - w, top, cx + w, bottom);
+  g.addColorStop(0, shade(outfit, 0.2));
+  g.addColorStop(1, shade(outfit, -0.4));
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.5, r * 0.035);
+  ctx.strokeStyle = 'rgba(8,12,18,0.6)';
+  ctx.stroke();
+  // V 領
+  ctx.beginPath();
+  ctx.moveTo(nx - r * 0.4, top - r * 0.02);
+  ctx.lineTo(nx, top + r * 0.5);
+  ctx.lineTo(nx + r * 0.4, top - r * 0.02);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fill();
+  // 胸前徽章：一張小牌
+  const bw = r * 0.3;
+  const bh = r * 0.4;
+  const bx = nx + r * 0.55 - bw / 2;
+  const by = top + r * 0.75;
+  roundRectPath(ctx, bx, by, bw, bh, r * 0.06);
+  ctx.fillStyle = '#fbf6e9';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, r * 0.025);
+  ctx.strokeStyle = 'rgba(40,30,20,0.6)';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(bx + bw / 2, by + bh / 2, bw * 0.24, 0, Math.PI * 2);
+  ctx.fillStyle = '#c62828';
+  ctx.fill();
+}
+
+/** 耳朵（畫在頭後面）。 */
+function ears(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {string} */ kind, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ r, /** @type {Palette} */ P) {
+  const outline = () => {
+    ctx.lineWidth = Math.max(1.5, r * 0.035);
+    ctx.strokeStyle = P.ink;
+    ctx.stroke();
+  };
+  for (const side of [-1, 1]) {
+    if (kind === 'rabbit') {
+      ctx.save();
+      ctx.translate(cx + side * r * 0.36, cy - r * 1.25);
+      ctx.rotate(side * 0.16);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.22, r * 0.72, 0, 0, Math.PI * 2);
+      ctx.fillStyle = P.fur;
+      ctx.fill();
+      outline();
+      ctx.beginPath();
+      ctx.ellipse(0, r * 0.06, r * 0.11, r * 0.52, 0, 0, Math.PI * 2);
+      ctx.fillStyle = P.inner;
+      ctx.fill();
+      ctx.restore();
+    } else if (kind === 'cat') {
+      const a0 = -Math.PI / 2 + side * 0.42;
+      const a1 = -Math.PI / 2 + side * 1.08;
+      const tip = [cx + side * r * 0.9, cy - r * 1.18];
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a0) * r * 0.92, cy + Math.sin(a0) * r * 0.92);
+      ctx.lineTo(tip[0], tip[1]);
+      ctx.lineTo(cx + Math.cos(a1) * r * 0.92, cy + Math.sin(a1) * r * 0.92);
+      ctx.closePath();
+      ctx.fillStyle = P.fur;
+      ctx.fill();
+      outline();
+      ctx.beginPath();
+      ctx.moveTo(cx + side * r * 0.5, cy - r * 0.74);
+      ctx.lineTo(cx + side * r * 0.82, cy - r * 1.02);
+      ctx.lineTo(cx + side * r * 0.8, cy - r * 0.58);
+      ctx.closePath();
+      ctx.fillStyle = P.inner;
+      ctx.fill();
+    } else {
+      // 虎、熊貓：圓耳
+      const ex = cx + side * r * 0.74;
+      const ey = cy - r * 0.7;
+      ctx.beginPath();
+      ctx.arc(ex, ey, r * 0.3, 0, Math.PI * 2);
+      ctx.fillStyle = kind === 'panda' ? P.inner : P.fur;
+      ctx.fill();
+      outline();
+      ctx.beginPath();
+      ctx.arc(ex + side * r * 0.02, ey + r * 0.03, r * 0.16, 0, Math.PI * 2);
+      ctx.fillStyle = kind === 'panda' ? '#3a3a40' : P.inner;
+      ctx.fill();
+    }
+  }
+}
+
+function head(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ r, /** @type {Palette} */ P) {
+  const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
+  g.addColorStop(0, shade(P.fur, 0.25));
+  g.addColorStop(0.7, P.fur);
+  g.addColorStop(1, P.furDark);
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, r, r * 0.94, 0, 0, Math.PI * 2);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.5, r * 0.035);
+  ctx.strokeStyle = P.ink;
+  ctx.stroke();
+}
+
+/** 斑紋、眼圈、口鼻部。 */
+function markings(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {string} */ kind, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ r, /** @type {Palette} */ P) {
+  if (kind === 'tiger' || kind === 'cat') {
+    ctx.strokeStyle = kind === 'tiger' ? '#3b2312' : P.furDark;
+    ctx.lineWidth = Math.max(1.5, r * (kind === 'tiger' ? 0.07 : 0.05));
+    // 額頭三道
+    for (const dx of [-0.16, 0, 0.16]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx * r, cy - r * 0.86);
+      ctx.lineTo(cx + dx * r * 0.8, cy - r * (dx === 0 ? 0.56 : 0.64));
+      ctx.stroke();
+    }
+    if (kind === 'tiger') {
+      // 兩頰各兩道
+      for (const side of [-1, 1]) {
+        for (const dy of [0.02, 0.22]) {
+          ctx.beginPath();
+          ctx.moveTo(cx + side * r * 0.97, cy + dy * r);
+          ctx.lineTo(cx + side * r * 0.7, cy + (dy + 0.05) * r);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+  if (kind === 'panda') {
+    ctx.fillStyle = P.inner;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(cx + side * r * 0.36, cy + r * 0.02, r * 0.2, r * 0.27, side * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // 口鼻部
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + r * 0.4, r * (kind === 'rabbit' ? 0.3 : 0.4), r * 0.27, 0, 0, Math.PI * 2);
+  ctx.fillStyle = P.muzzle;
+  ctx.fill();
+  // 腮紅
+  ctx.fillStyle = 'rgba(255,128,150,0.38)';
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(cx + side * r * 0.58, cy + r * 0.3, r * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** 眼、鼻、嘴與鬍鬚；mood：happy 胡牌、sad 放槍、normal。 */
+function face(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {string} */ kind, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ r, /** @type {Palette} */ P, /** @type {string} */ mood) {
+  const ink = P.ink;
+  const lw = Math.max(1.5, r * 0.045);
+  for (const side of [-1, 1]) {
+    const ex = cx + side * r * 0.36;
+    const ey = cy + r * 0.02;
+    if (mood === 'happy') {
+      ctx.beginPath();
+      ctx.arc(ex, ey + r * 0.05, r * 0.1, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.lineWidth = lw * 1.2;
+      ctx.strokeStyle = kind === 'panda' ? '#ffffff' : ink;
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.ellipse(ex, ey, r * 0.085, r * 0.115, 0, 0, Math.PI * 2);
+      ctx.fillStyle = kind === 'panda' ? '#ffffff' : ink;
+      ctx.fill();
+      if (kind === 'panda') {
+        ctx.beginPath();
+        ctx.arc(ex, ey + r * 0.01, r * 0.055, 0, Math.PI * 2);
+        ctx.fillStyle = ink;
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(ex - r * 0.03, ey - r * 0.045, r * 0.03, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      if (mood === 'sad') {
+        // 八字眉（內側高）
+        ctx.beginPath();
+        ctx.moveTo(ex - side * r * 0.13, ey - r * 0.27);
+        ctx.lineTo(ex + side * r * 0.12, ey - r * 0.18);
+        ctx.lineWidth = lw;
+        ctx.strokeStyle = kind === 'panda' ? '#ffffff' : ink;
+        ctx.stroke();
+      }
+    }
+  }
+  // 鼻子
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 0.08, cy + r * 0.24);
+  ctx.lineTo(cx + r * 0.08, cy + r * 0.24);
+  ctx.lineTo(cx, cy + r * 0.33);
+  ctx.closePath();
+  ctx.fillStyle = P.nose;
+  ctx.fill();
+  // 嘴
+  ctx.lineWidth = Math.max(1.2, r * 0.035);
+  ctx.strokeStyle = ink;
+  if (mood === 'happy') {
+    ctx.beginPath();
+    ctx.arc(cx, cy + r * 0.39, r * 0.15, 0, Math.PI);
+    ctx.closePath();
+    ctx.fillStyle = '#9c2b3a';
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy + r * 0.5, r * 0.07, Math.PI, 0);
+    ctx.fillStyle = '#f07c8e';
+    ctx.fill();
+  } else if (mood === 'sad') {
+    ctx.beginPath();
+    ctx.arc(cx, cy + r * 0.56, r * 0.12, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+  } else {
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(cx + side * r * 0.07, cy + r * 0.35, r * 0.07, 0, Math.PI);
+      ctx.stroke();
+    }
+  }
+  if (kind === 'rabbit' && mood !== 'happy') {
+    // 兔牙
+    ctx.beginPath();
+    ctx.rect(cx - r * 0.06, cy + r * 0.42, r * 0.12, r * 0.1);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, r * 0.02);
+    ctx.stroke();
+  }
+  if (kind === 'cat' || kind === 'tiger') {
+    ctx.lineWidth = Math.max(1, r * 0.02);
+    ctx.strokeStyle = 'rgba(40,30,20,0.7)';
+    for (const side of [-1, 1]) {
+      for (const dy of [-0.06, 0.04, 0.14]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * r * 0.3, cy + r * (0.36 + dy * 0.4));
+        ctx.lineTo(cx + side * r * 0.78, cy + r * (0.3 + dy));
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+});
 // ── src/view/canvas-painter.js
 define("src/view/canvas-painter.js", function (exports, __require) {
 'use strict';
@@ -4688,7 +5421,8 @@ Object.defineProperties(exports, {
  * 呼叫前，ctx 的座標轉換必須已設成「1150×720 邏輯座標 → 實際像素」。
  * 這裡只照指令畫，不做版面決定，所以 groundTruth() 的座標就是畫出來的位置。
  */
-const { WIDTH, HEIGHT } = __require("src/view/layout.js");
+const { paintAvatar } = __require("src/view/avatar-painter.js");
+const { WIDTH, HEIGHT, TABLE } = __require("src/view/layout.js");
 const { THEME, font } = __require("src/view/theme.js");
 const { roundRectPath } = __require("src/view/tile-painter.js");
 
@@ -4697,15 +5431,10 @@ const { roundRectPath } = __require("src/view/tile-painter.js");
 /** @typedef {import('./tile-painter.js').TilePainter} TilePainter */
 
 /**
- * 桌面（透視梯形），邊線沿著左右兩家牌架的斜線。
- * @type {ReadonlyArray<readonly [number, number]>}
+ * 桌面（透視梯形，量自參考畫面；見 layout.js 的 TABLE）：左上、右上、右下、左下。
+ * @type {ReadonlyArray<ReadonlyArray<number>>}
  */
-const TABLE_OUTLINE = Object.freeze([
-  Object.freeze(/** @type {const} */ ([311, 150])),
-  Object.freeze(/** @type {const} */ ([835, 150])),
-  Object.freeze(/** @type {const} */ ([1100, 556])),
-  Object.freeze(/** @type {const} */ ([66, 556])),
-]);
+const TABLE_OUTLINE = TABLE.felt;
 
 /**
  * @typedef {Object} PaintOptions
@@ -4750,6 +5479,18 @@ function paintItem(ctx, item, tiles, ps = 1) {
   switch (item.type) {
     case 'background':
       paintBackground(ctx);
+      break;
+    case 'table':
+      paintTable(ctx);
+      break;
+    case 'wallStack':
+      paintWallStack(ctx, item, ps);
+      break;
+    case 'avatar':
+      paintAvatar(ctx, /** @type {any} */ (item));
+      break;
+    case 'bubble':
+      paintBubble(ctx, item, ps);
       break;
     case 'band':
       paintBand(ctx, item);
@@ -4844,70 +5585,266 @@ function fillAndStroke(ctx, item, ps) {
   }
 }
 
-/** @param {CanvasRenderingContext2D} ctx */
-function tablePath(ctx) {
+/**
+ * 多邊形路徑，指定的角畫成圓角（radii[i] = 第 i 個頂點的圓角半徑，0 = 尖角）。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {ReadonlyArray<ReadonlyArray<number>>} pts
+ * @param {ReadonlyArray<number>} radii
+ */
+function roundedPolygon(ctx, pts, radii) {
+  const n = pts.length;
+  const last = pts[n - 1];
+  const first = pts[0];
   ctx.beginPath();
-  TABLE_OUTLINE.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.moveTo((last[0] + first[0]) / 2, (last[1] + first[1]) / 2);
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % n];
+    if (radii[i] > 0) ctx.arcTo(p[0], p[1], q[0], q[1], radii[i]);
+    else ctx.lineTo(p[0], p[1]);
+  }
   ctx.closePath();
 }
 
+/** @param {CanvasRenderingContext2D} ctx */
+function feltPath(ctx) {
+  roundedPolygon(ctx, TABLE.felt, [TABLE.cornerRadius, TABLE.cornerRadius, 0, 0]);
+}
+
+/** @param {CanvasRenderingContext2D} ctx */
+function rimPath(ctx) {
+  roundedPolygon(ctx, TABLE.rim, [TABLE.cornerRadius + 14, TABLE.cornerRadius + 14, 0, 0]);
+}
+
+/** 背景光點：x, y, 半徑, 不透明度（固定位置） */
+const BOKEH = Object.freeze([
+  [196, 96, 26, 0.16], [262, 150, 14, 0.12], [410, 82, 18, 0.1], [736, 92, 22, 0.12],
+  [930, 74, 16, 0.12], [1010, 300, 20, 0.1], [140, 330, 18, 0.08], [880, 150, 12, 0.1],
+]);
+
 /**
- * 原創背景：深青色房間、透視梯形牌桌、桌心淡金色菱形。沒有人物、風景或參考遊戲的元素。
+ * 原創背景：深青色的房間、桌子上方一圈暖光、淡淡的格窗線與幾顆柔和的光點。
+ * 沒有人物、風景或參考遊戲的元素。
  * @param {CanvasRenderingContext2D} ctx
  */
 function paintBackground(ctx) {
-  const F = THEME.felt;
   const B = THEME.background;
   const room = ctx.createLinearGradient(0, 0, 0, HEIGHT);
   room.addColorStop(0, B.inner);
   room.addColorStop(1, B.outer);
   ctx.fillStyle = room;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  const glow = ctx.createRadialGradient(575, 40, 20, 575, 120, 620);
-  glow.addColorStop(0, 'rgba(111,242,200,0.10)');
+  const glow = ctx.createRadialGradient(575, 60, 20, 575, 140, 640);
+  glow.addColorStop(0, 'rgba(255,214,150,0.16)');
+  glow.addColorStop(0.45, 'rgba(111,242,200,0.07)');
   glow.addColorStop(1, 'rgba(111,242,200,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  // 牆上的格窗線條（很淡，只在桌子後方的空間）
+  ctx.strokeStyle = 'rgba(212,168,75,0.07)';
+  ctx.lineWidth = 2;
+  for (const x0 of [330, 820]) {
+    ctx.beginPath();
+    for (let k = 0; k < 5; k++) {
+      ctx.moveTo(x0 - 60 + k * 30, 72);
+      ctx.lineTo(x0 - 60 + k * 30, 176);
+    }
+    ctx.moveTo(x0 - 70, 104);
+    ctx.lineTo(x0 + 70, 104);
+    ctx.moveTo(x0 - 70, 146);
+    ctx.lineTo(x0 + 70, 146);
+    ctx.stroke();
+  }
+  for (const [x, y, r, a] of BOKEH) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(255,220,160,${a})`);
+    g.addColorStop(1, 'rgba(255,220,160,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const vignette = ctx.createRadialGradient(575, 360, 300, 575, 360, 780);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(1, 'rgba(0,0,0,0.38)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+}
+
+/**
+ * 牌桌：深胡桃木桌框（上緣與左右兩側，量自參考畫面）、內緣金線、桌面絨布與桌心淡金色紋章。
+ * @param {CanvasRenderingContext2D} ctx
+ */
+function paintTable(ctx) {
+  const R = THEME.rim;
+  const F = THEME.felt;
+  // 桌框
+  rimPath(ctx);
+  const wood = ctx.createLinearGradient(0, TABLE.rim[0][1], 0, HEIGHT);
+  wood.addColorStop(0, R.top);
+  wood.addColorStop(0.3, R.mid);
+  wood.addColorStop(1, R.bottom);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = wood;
+  ctx.fill();
+  ctx.restore();
+  // 木紋：幾道很淡的線，順著桌框
+  ctx.save();
+  rimPath(ctx);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255,220,180,0.06)';
+  ctx.lineWidth = 1.2;
+  const [tl, tr, br, bl] = TABLE.rim;
+  for (let k = 0; k < 6; k++) {
+    const t = 4 + k * 2.8;
+    ctx.beginPath();
+    ctx.moveTo(bl[0] + t * 1.4, HEIGHT);
+    ctx.lineTo(tl[0] + t * 0.8, tl[1] + t);
+    ctx.lineTo(tr[0] - t * 0.8, tr[1] + t);
+    ctx.lineTo(br[0] - t * 1.4, HEIGHT);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // 桌框外緣的高光
+  rimPath(ctx);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = R.highlight;
+  ctx.stroke();
 
   // 桌面
-  tablePath(ctx);
-  const felt = ctx.createRadialGradient(575, 330, 30, 575, 360, 640);
+  feltPath(ctx);
+  const felt = ctx.createRadialGradient(575, 380, 40, 575, 420, 640);
   felt.addColorStop(0, F.center);
   felt.addColorStop(0.55, F.mid);
   felt.addColorStop(1, F.edge);
   ctx.fillStyle = felt;
   ctx.fill();
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 14;
-  ctx.strokeStyle = F.rim;
-  ctx.stroke();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(212,168,75,0.38)';
-  ctx.stroke();
-
-  // 桌心淡金色菱形
   ctx.save();
-  ctx.translate(575, 318);
+  feltPath(ctx);
+  ctx.clip();
+  // 內側陰影：桌框在桌面上投下的暗邊
+  ctx.lineWidth = 22;
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.stroke();
+  const top = TABLE.felt[0][1];
+  const shade = ctx.createLinearGradient(0, top, 0, top + 30);
+  shade.addColorStop(0, 'rgba(0,0,0,0.34)');
+  shade.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, top, WIDTH, 30);
+  // 桌心淡金色紋章
+  ctx.translate(575, 340);
   ctx.strokeStyle = F.line;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(0, -62);
-  ctx.lineTo(62, 0);
-  ctx.lineTo(0, 62);
-  ctx.lineTo(-62, 0);
+  ctx.moveTo(0, -64);
+  ctx.lineTo(96, 0);
+  ctx.lineTo(0, 64);
+  ctx.lineTo(-96, 0);
   ctx.closePath();
   ctx.stroke();
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(0, 0, 34, 0, Math.PI * 2);
+  ctx.ellipse(0, 0, 58, 38, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
+  // 內緣金線
+  feltPath(ctx);
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = R.inlay;
+  ctx.stroke();
+}
 
-  const vignette = ctx.createRadialGradient(575, 360, 320, 575, 360, 780);
-  vignette.addColorStop(0, 'rgba(0,0,0,0)');
-  vignette.addColorStop(1, 'rgba(0,0,0,0.34)');
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+/**
+ * 牌牆的一墩：照 layout.wallStackShape 的多邊形上色（留牌整張變暗），最上層牌背描邊。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {SceneItem} item
+ * @param {number} ps
+ */
+function paintWallStack(ctx, item, ps) {
+  const W = THEME.wall;
+  for (const part of item.parts ?? []) {
+    const pts = part.points;
+    if (!pts?.length) continue;
+    ctx.beginPath();
+    pts.forEach((/** @type {number[]} */ p, /** @type {number} */ i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    ctx.closePath();
+    if (part.tone === 'face') {
+      const [c0, c1] = part.reserved ? W.dimFace : W.face;
+      const g = ctx.createLinearGradient(pts[0][0], pts[0][1], pts[2][0], pts[2][1]);
+      g.addColorStop(0, c0);
+      g.addColorStop(1, c1);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.lineWidth = 1 / Math.max(1, ps);
+      ctx.strokeStyle = W.line;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = part.tone === 'back' ? (part.reserved ? W.dimBack : W.back) : part.reserved ? W.dimCream : W.cream;
+      ctx.fill();
+    }
+  }
+}
+
+/**
+ * 對話框：圓角框身加一個指向說話者的尾巴（框身與尾巴一起填色，接縫不露線）。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {SceneItem} item
+ * @param {number} ps
+ */
+function paintBubble(ctx, item, ps) {
+  const { x, y, w, h } = item;
+  const tail = item.tail ?? { x: x + 20, y: y + h + 10 };
+  const half = 7;
+  /** @type {number[][]} 尾巴底邊的兩端（貼在框身最靠近尖端的那一邊） */
+  let base;
+  if (tail.y >= y + h) {
+    const bx = Math.max(x + 14, Math.min(x + w - 14, tail.x));
+    base = [[bx - half, y + h - 1], [bx + half, y + h - 1]];
+  } else if (tail.y <= y) {
+    const bx = Math.max(x + 14, Math.min(x + w - 14, tail.x));
+    base = [[bx + half, y + 1], [bx - half, y + 1]];
+  } else if (tail.x <= x) {
+    const by = Math.max(y + 10, Math.min(y + h - 10, tail.y));
+    base = [[x + 1, by - half], [x + 1, by + half]];
+  } else {
+    const by = Math.max(y + 10, Math.min(y + h - 10, tail.y));
+    base = [[x + w - 1, by + half], [x + w - 1, by - half]];
+  }
+  const path = () => {
+    roundRectPath(ctx, x, y, w, h, item.r ?? h / 2);
+    ctx.moveTo(base[0][0], base[0][1]);
+    ctx.lineTo(tail.x, tail.y);
+    ctx.lineTo(base[1][0], base[1][1]);
+    ctx.closePath();
+  };
+  const fill = styleOf(ctx, item.fill ?? '#ffffff');
+  path();
+  if (item.shadow) {
+    ctx.shadowColor = item.shadow.color;
+    ctx.shadowBlur = (item.shadow.blur ?? 0) * ps;
+    ctx.shadowOffsetX = (item.shadow.x ?? 0) * ps;
+    ctx.shadowOffsetY = (item.shadow.y ?? 0) * ps;
+  }
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  if (item.stroke) {
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = item.lineWidth ?? 1.5;
+    ctx.strokeStyle = styleOf(ctx, item.stroke);
+    ctx.stroke();
+    // 再填一次蓋掉框身與尾巴接縫的線
+    path();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
 }
 
 /**
@@ -5005,6 +5942,33 @@ function paintIcon(ctx, item) {
       ctx.stroke();
       break;
     }
+    case 'pin':
+      // 地圖定位針：圓頭往下收成尖端，中間一個小孔
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.14, s * 0.32, Math.PI * 0.82, Math.PI * 2.18);
+      ctx.lineTo(cx, cy + s * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.14, s * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      break;
+    case 'chat':
+      // 對話框外框＋三個點
+      ctx.lineWidth = Math.max(1.5, s * 0.07);
+      roundRectPath(ctx, cx - s * 0.42, cy - s * 0.32, s * 0.84, s * 0.56, s * 0.2);
+      ctx.moveTo(cx - s * 0.2, cy + s * 0.24);
+      ctx.lineTo(cx - s * 0.3, cy + s * 0.42);
+      ctx.lineTo(cx - s * 0.02, cy + s * 0.24);
+      ctx.stroke();
+      for (const dx of [-0.2, 0, 0.2]) {
+        ctx.beginPath();
+        ctx.arc(cx + dx * s, cy - s * 0.04, s * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
     case 'eye':
     case 'eyeOff':
       ctx.lineWidth = Math.max(1.5, s * 0.09);
@@ -5554,10 +6518,16 @@ Object.defineProperties(exports, {
   "TIMER": { enumerable: true, get: () => TIMER },
   "TOP_BAR": { enumerable: true, get: () => TOP_BAR },
   "STATUS_BAR": { enumerable: true, get: () => STATUS_BAR },
-  "BADGES": { enumerable: true, get: () => BADGES },
+  "SEAT_SPOTS": { enumerable: true, get: () => SEAT_SPOTS },
+  "DEALER_MARKER": { enumerable: true, get: () => DEALER_MARKER },
+  "CHAT": { enumerable: true, get: () => CHAT },
+  "chatBubbleRect": { enumerable: true, get: () => chatBubbleRect },
   "TOP_RACK": { enumerable: true, get: () => TOP_RACK },
   "SIDE_RACK": { enumerable: true, get: () => SIDE_RACK },
   "rackSlot": { enumerable: true, get: () => rackSlot },
+  "TABLE": { enumerable: true, get: () => TABLE },
+  "WALL": { enumerable: true, get: () => WALL },
+  "wallStackShape": { enumerable: true, get: () => wallStackShape },
   "rackMeldCenter": { enumerable: true, get: () => rackMeldCenter },
   "PANELS": { enumerable: true, get: () => PANELS },
   "fitScale": { enumerable: true, get: () => fitScale },
@@ -5568,9 +6538,12 @@ Object.defineProperties(exports, {
 /**
  * 1150×720 邏輯座標的版面幾何（純資料與純函式，Node 與瀏覽器共用）。
  *
- * 主要數值量自參考畫面（使用者辨識程式 open-mahjong/src/phase1 的座標模型）：
- * 手牌槽位、副露起點、花牌列、四家牌河格線、動作列按鈕、倒數位置、剩餘牌數框。
- * 其他元素（對手牌架、座位徽章、面板）為本沙盒自行設計，放在不與上述元素重疊的位置。
+ * 數值的來源（docs/reference-measurements.md 有逐項紀錄與重量方法）：
+ *   - 量自使用者提供的 1150×720 參考截圖：逐像素比對顏色找出邊界，只量位置與大小，不取用任何圖案。
+ *     手牌、下方花牌、對手牌架、上方花牌、四面牌牆、桌框、動作列五顆圓鈕與取消、
+ *     可取牌的放大圈、倒數、頂列按鈕與剩餘牌數框、狀態列的門風。
+ *   - 參考截圖是開局第一打，看不到牌河、左右兩家的花牌與右邊牌牆：這些由本沙盒自行設計，
+ *     放在不與量到的元素重疊的位置（右牆依左牆對稱推得）。
  *
  * 畫面相對位置 position：0 下（觀看者）、1 右（下家）、2 上（對家）、3 左（上家）。
  */
@@ -5637,14 +6610,29 @@ const MELD = Object.freeze({
 });
 
 // ── 下方花牌 ────────────────────────────────────────────────────────
-const FLOWER = Object.freeze({ x: 232, dx: 36, y: 484, w: 35, h: 49, edge: 7 });
-const bottomFlowerRect = (/** @type {number} */ i) => ({ x: FLOWER.x + FLOWER.dx * i, y: FLOWER.y, w: FLOWER.w, h: FLOWER.h });
+/** 參考畫面第一張花（春）在 232..267 × 484..533。超過 span 張時壓縮間距，佔的寬度不變。 */
+const FLOWER = Object.freeze({ x: 232, dx: 36, y: 484, w: 35, h: 49, edge: 7, span: 5 });
 
-// ── 對手花牌（本沙盒設計：牌架內側的小牌列）──────────────────────────
+/**
+ * 下方第 i 張花。
+ * @param {number} i
+ * @param {number} [count] 花的總張數（超過 FLOWER.span 張時壓縮）
+ * @returns {Rect}
+ */
+function bottomFlowerRect(i, count = 1) {
+  const pitch = count > FLOWER.span ? ((FLOWER.span - 1) * FLOWER.dx) / (count - 1) : FLOWER.dx;
+  return { x: FLOWER.x + pitch * i, y: FLOWER.y, w: FLOWER.w, h: FLOWER.h };
+}
+
+// ── 對手花牌 ────────────────────────────────────────────────────────
+/**
+ * 上方：參考畫面對家的花在牌牆那一排、牌牆右端之外（742..762 × 217..246），往左排向牌牆。
+ * 左右兩家（本沙盒設計）：沿著牌牆內側斜排，夾在牌牆與牌河之間。
+ */
 const OPPONENT_FLOWER = Object.freeze({
-  top: { x: 742, dx: -21, y: 213, w: 20, h: 22 },
-  left: { x: 318, dx: -9, y: 246, dy: 17, w: 20, h: 24 },
-  right: { x: 820, dx: 7, y: 246, dy: 17, w: 20, h: 24 },
+  top: Object.freeze({ x: 742, dx: -21, y: 217, w: 20, h: 29 }),
+  left: Object.freeze({ x: 298, dx: -10.2, y: 308, dy: 15.6, w: 19, h: 26 }),
+  right: Object.freeze({ x: 833, dx: 10.2, y: 308, dy: 15.6, w: 19, h: 26 }),
 });
 
 /** @returns {Rect} */
@@ -5658,17 +6646,21 @@ function opponentFlowerRect(/** @type {number} */ position, /** @type {number} *
 }
 
 // ── 牌河 ────────────────────────────────────────────────────────────
+/** 下方與左右兩家牌河的牌（對家的在 RIVER_GRIDS[2] 另訂，小一號）。 */
 const RIVER = Object.freeze({ tileW: 35, tileH: 50, edge: 10 });
 
 /**
- * 依畫面位置排列：下、右、上、左。
- * 左右兩家每排 6 格：最內側那格停在倒數圓盤外（圓盤在桌面正中央），牌河再長也不會被蓋住。
+ * 依畫面位置排列：下、右、上、左（本沙盒設計，參考畫面是第一打，桌上還沒有牌河）。
+ * 四家牌河都在牌牆圍出的範圍內：下方 9 格停在下方牌牆左端（570）之前、上方從牌牆下緣（246）之後開始，
+ * 左右兩家每排 6 格，最內側那格停在倒數圓盤外（圓盤在桌面正中央，左右對稱），牌河再長也不會被蓋住。
+ * 對家的牌河離得最遠，牌畫小一號（透視），兩排才不會碰到倒數圓盤上指向對家的箭頭。
+ * w、h、edge：牌的大小與牌底厚度。
  */
 const RIVER_GRIDS = Object.freeze([
-  Object.freeze({ x: 251, y: 441, dx: 36, dy: 40, cols: 10 }),
-  Object.freeze({ x: 804, y: 317, dx: -36, dy: 40, cols: 6 }),
-  Object.freeze({ x: 721, y: 236, dx: -36, dy: 40, cols: 7 }),
-  Object.freeze({ x: 312, y: 317, dx: 36, dy: 40, cols: 6 }),
+  Object.freeze({ x: 245, y: 441, dx: 36, dy: 40, cols: 9, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 796, y: 317, dx: -36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 721, y: 250, dx: -32, dy: 35, cols: 7, w: 31, h: 44, edge: 9 }),
+  Object.freeze({ x: 319, y: 317, dx: 36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
 ]);
 
 /**
@@ -5681,7 +6673,7 @@ const RIVER_GRIDS = Object.freeze([
  */
 function riverPositions(position, count, bottomFlowerCount = 0) {
   const g = RIVER_GRIDS[position];
-  const row1Start = position === POSITION.BOTTOM ? Math.min(Math.max(0, bottomFlowerCount), g.cols - 2) : 0;
+  const row1Start = position === POSITION.BOTTOM ? Math.min(Math.max(0, bottomFlowerCount), FLOWER.span) : 0;
   const cap0 = g.cols;
   const cap1 = g.cols - row1Start;
   /** @type {Array<{x:number, y:number, row:number}>} */
@@ -5704,18 +6696,22 @@ function riverPositions(position, count, bottomFlowerCount = 0) {
 }
 
 // ── 動作列 ──────────────────────────────────────────────────────────
-/** 可以吃、碰、槓、胡（或搶槓）時，把那張牌放大顯示在桌面上方中央（參考畫面的位置與大小）。 */
-const CLAIM_SPOTLIGHT = Object.freeze({ cx: 575, cy: 206, r: 74, tileW: 78, tileH: 102 });
+/**
+ * 可以吃、碰、槓、胡（或搶槓）時，把那張牌放大顯示在桌面上方中央。
+ * 參考畫面：外圈半徑 77.5（圈線 3 px 畫在 r = 76），牌 78×103。
+ */
+const CLAIM_SPOTLIGHT = Object.freeze({ cx: 575, cy: 206, r: 76, tileW: 78, tileH: 103 });
 
+/** 參考畫面：圓鈕直徑 102、中心 y 489.5，間距 180；取消 986..1085 × 468..511。 */
 const ACTION_BAR = Object.freeze({
   top: 427,
   bottom: 550,
   centerY: 490,
-  radius: 48,
+  radius: 51,
   order: Object.freeze(['chow', 'pong', 'kong', 'ready', 'win']),
   x: Object.freeze({ chow: 137, pong: 317, kong: 497, ready: 676, win: 856 }),
   labels: Object.freeze({ chow: '吃', pong: '碰', kong: '槓', ready: '聽' }),
-  cancel: Object.freeze({ cx: 1035, cy: 490, w: 84, h: 40 }),
+  cancel: Object.freeze({ cx: 1035.5, cy: 489.5, w: 100, h: 44 }),
   /** 選吃／槓組合時取代五顆按鈕，放在動作列中間（不蓋到倒數）。 */
   variants: Object.freeze({ top: 465, h: 50, gap: 14 }),
   hintY: 447,
@@ -5750,13 +6746,87 @@ const STATUS_BAR = Object.freeze({
   windBadge: Object.freeze({ x: 1058, y: 678, w: 82, h: 27 }),
 });
 
-// ── 座位徽章（本沙盒設計，無人物）────────────────────────────────────
-const BADGES = Object.freeze([
+// ── 三家人物、名牌、所在地 ──────────────────────────────────────────
+/**
+ * 依畫面位置（1 右、2 上、3 左）。
+ *   - avatar：頭像頭部的圓心與半徑，對齊參考畫面三個人物的頭部（左 60..160 × 130..260、
+ *     上 515..640 × 10..130、右 990..1120 × 110..250），身體往下延伸、被桌框蓋住。
+ *   - location：所在地標籤，右邊那家量自參考畫面（978..1073 × 330..355），左邊左右對稱，上方放在名牌下。
+ *   - plate：名牌（風位、名字、分數），本沙盒設計。
+ */
+const SEAT_SPOTS = Object.freeze([
   null,
-  Object.freeze({ cx: 1060, cy: 260, r: 28 }),
-  Object.freeze({ cx: 575, cy: 60, r: 28 }),
-  Object.freeze({ cx: 90, cy: 230, r: 28 }),
+  Object.freeze({
+    avatar: Object.freeze({ cx: 1058, cy: 184, r: 54 }),
+    location: Object.freeze({ x: 978, y: 330, w: 95, h: 25 }),
+    plate: Object.freeze({ x: 990, y: 362, w: 150, h: 52 }),
+  }),
+  Object.freeze({
+    avatar: Object.freeze({ cx: 575, cy: 84, r: 46 }),
+    location: Object.freeze({ x: 640, y: 118, w: 95, h: 25 }),
+    plate: Object.freeze({ x: 640, y: 62, w: 150, h: 52 }),
+  }),
+  Object.freeze({
+    avatar: Object.freeze({ cx: 106, cy: 198, r: 52 }),
+    location: Object.freeze({ x: 77, y: 330, w: 95, h: 25 }),
+    plate: Object.freeze({ x: 10, y: 362, w: 150, h: 52 }),
+  }),
 ]);
+
+// ── 桌上的莊家標記 ──────────────────────────────────────────────────
+/**
+ * 依莊家的畫面位置：對家坐莊時量自參考畫面（766..805 × 262..296，指向莊家的 ▲ 在 y ≈ 252）。
+ * 其他三家放在各自左手邊、桌面上不與牌河牌牆重疊的位置；自己坐莊時狀態列另有「莊」。
+ * @type {ReadonlyArray<{cx:number, cy:number, arrow:'up'|'down'|'left'|'right'|null}>}
+ */
+const DEALER_SPOTS = [
+  { cx: 360, cy: 423, arrow: null },
+  { cx: 800, cy: 425, arrow: 'right' },
+  { cx: 785.5, cy: 279, arrow: 'up' },
+  { cx: 360, cy: 285, arrow: 'left' },
+];
+const DEALER_MARKER = Object.freeze({ w: 38, h: 29, depth: 5, spots: Object.freeze(DEALER_SPOTS.map((s) => Object.freeze(s))) });
+
+// ── 快速聊天 ────────────────────────────────────────────────────────
+/**
+ * 聊天鈕：參考畫面左上（中心約 (42, 156)、半徑約 38，半透明，疊在左邊人物旁）。點開後在右側列出短句，
+ * 選一句就在說話那家旁邊冒出對話框。對話框位置是本沙盒設計：三家在頭像旁、不蓋到牌；
+ * 觀看者自己說的話在聊天鈕正上方（頂列與聊天鈕之間的空位）。
+ */
+const CHAT = Object.freeze({
+  button: Object.freeze({ cx: 42, cy: 156, r: 34 }),
+  menu: Object.freeze({ x: 84, y: 100, w: 168, rowH: 34, pad: 8 }),
+  bubbleH: 34,
+  /** 對話框尾巴尖端（依畫面位置）與框身在尖端的哪一側 */
+  bubbles: Object.freeze([
+    Object.freeze({ x: 42, y: 118, side: 'above' }),
+    Object.freeze({ x: 1002, y: 150, side: 'left' }),
+    Object.freeze({ x: 527, y: 70, side: 'left' }),
+    Object.freeze({ x: 160, y: 176, side: 'right' }),
+  ]),
+});
+
+/**
+ * 對話框框身（尾巴尖端在 CHAT.bubbles[position]，框身不超出畫面）。
+ * @param {number} position 畫面位置
+ * @param {number} w 框身寬度
+ * @returns {Rect & {tail:{x:number, y:number}}}
+ */
+function chatBubbleRect(position, w) {
+  const a = CHAT.bubbles[position] ?? CHAT.bubbles[0];
+  const h = CHAT.bubbleH;
+  const gap = 10;
+  let x = a.x + gap;
+  let y = a.y - h / 2;
+  if (a.side === 'above') {
+    x = a.x - 22;
+    y = a.y - gap - h;
+  } else if (a.side === 'left') {
+    x = a.x - gap - w;
+  }
+  x = Math.max(6, Math.min(WIDTH - 6 - w, x));
+  return { x, y, w, h, tail: { x: a.x, y: a.y } };
+}
 
 // ── 對手牌架 ────────────────────────────────────────────────────────
 /** 上方牌架：牌背 x = 396 + 24.75 × 槽位，另放那張在 x = 352。 */
@@ -5790,6 +6860,102 @@ function rackSlot(position, t) {
   const w = SIDE_RACK.baseW * scale;
   const h = SIDE_RACK.baseH * scale;
   return { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, scale };
+}
+
+// ── 牌桌 ────────────────────────────────────────────────────────────
+/**
+ * 桌面（參考畫面量得）：桌框頂邊 182..201、桌面從 202 開始；左右內緣 x = 255 ∓ 0.73 (y − 230) 往畫面下方延伸，
+ * 桌框寬約 35（外緣斜率 0.768）。四角都延伸到畫面外（下緣 720）。
+ */
+const TABLE = Object.freeze({
+  felt: Object.freeze([[275.4, 202], [873.6, 202], [1251.7, 720], [-102.7, 720]].map((p) => Object.freeze(p))),
+  rim: Object.freeze([[263.4, 182], [886.6, 182], [1296.5, 720], [-146.5, 720]].map((p) => Object.freeze(p))),
+  cornerRadius: 22,
+});
+
+// ── 牌牆 ────────────────────────────────────────────────────────────
+/**
+ * 四面牌牆，每面 18 墩、每墩上下兩張（參考畫面量得）。墩序 j 從牆主人的右手端數起（從上往下看順時針）：
+ *   - 上方：j = 0 在左端，x = 326 + 14.9 j，寬 13.6；最上層牌背 16 px，每張牌的側邊 7 px，墩底 y = 246。
+ *   - 下方：j = 0 在右端，x = 910 − 20 j（左端 570），寬 18.4；牌背 20 px，側邊 8 px，墩底 y = 514。
+ *   - 左方：沿斜線的長條，牌背左緣 x = 254 − 0.657 (y − 330)、寬 18；每墩沿 y 佔 7.67 px，
+ *     j = 0 在近端（下方，牌背下緣 y = 441.5），看得到朝桌心那一側（牌背往下平移 6 px／張）。
+ *   - 右方：參考畫面上已摸完，依左牆對稱：牌背右緣 x = 896 + 0.657 (y − 330)，
+ *     排法與上下兩面一樣是風車式（上牆偏左、下牆偏右、左牆偏下 → 右牆偏上），j = 0 在遠端（上方，y = 249）。
+ * 每張牌的側邊上段是牌背色（40%）、下段是牌面色；只剩一張的墩畫成下層那張。
+ */
+const WALL = Object.freeze({
+  stacks: 18,
+  backShare: 0.4,
+  top: Object.freeze({ x0: 326, dx: 14.9, w: 13.6, base: 246, face: 16, tile: 7 }),
+  bottom: Object.freeze({ x0: 910, dx: -20, w: 18.4, base: 514, face: 20, tile: 8 }),
+  side: Object.freeze({ slope: 0.657, face: 18, tile: 6, pitch: 7.67 }),
+  left: Object.freeze({ edgeAt330: 254, nearY: 441.5 }),
+  right: Object.freeze({ edgeAt330: 896, farY: 249 }),
+});
+
+/**
+ * @typedef {{points: number[][], tone: 'face'|'back'|'cream', layer: number}} WallPart
+ *   tone：face = 最上層牌背、back = 側邊的牌背段、cream = 側邊的牌面段；layer：屬於這墩還在的第幾張（0 = 上層）
+ */
+
+/**
+ * 一墩牌的多邊形（純幾何，畫面照畫）。
+ * @param {number} position 畫面位置 0 下、1 右、2 上、3 左
+ * @param {number} j 墩序 0..17
+ * @param {number} count 這墩還有幾張（1 或 2）
+ * @returns {{parts: WallPart[], bounds: Rect}}
+ */
+function wallStackShape(position, j, count) {
+  const n = count >= 2 ? 2 : 1;
+  /** @type {WallPart[]} */
+  const parts = [];
+  /** 側邊（每張 tile px）由上往下，每張都是牌背段＋牌面段。 */
+  const edgeBands = (/** @type {number} */ tile) => {
+    const back = tile * WALL.backShare;
+    /** @type {Array<{a:number, b:number, tone:'back'|'cream', layer:number}>} */
+    const bands = [];
+    for (let k = 0; k < n; k++) {
+      const top = k * tile;
+      bands.push({ a: top, b: top + back, tone: 'back', layer: k });
+      bands.push({ a: top + back, b: top + tile, tone: 'cream', layer: k });
+    }
+    return bands;
+  };
+  if (position === POSITION.TOP || position === POSITION.BOTTOM) {
+    const g = position === POSITION.TOP ? WALL.top : WALL.bottom;
+    const x = g.x0 + g.dx * j;
+    const y = g.base - g.face - n * g.tile;
+    const rect = (/** @type {number} */ y0, /** @type {number} */ y1) => [[x, y0], [x + g.w, y0], [x + g.w, y1], [x, y1]];
+    parts.push({ points: rect(y, y + g.face), tone: 'face', layer: 0 });
+    for (const band of edgeBands(g.tile)) {
+      parts.push({ points: rect(y + g.face + band.a, y + g.face + band.b), tone: band.tone, layer: band.layer });
+    }
+    return { parts, bounds: { x, y, w: g.w, h: g.base - y } };
+  }
+  const S = WALL.side;
+  const left = position === POSITION.LEFT;
+  // 牌背沿 y 的範圍（兩張高的墩）
+  const y0 = left ? WALL.left.nearY - (j + 1) * S.pitch : WALL.right.farY + j * S.pitch;
+  const y1 = y0 + S.pitch;
+  const dy = (2 - n) * S.tile; // 只剩一張：整墩往下沉一張的厚度
+  /** 牌背靠桌框那一側的邊線 x（左牆是左緣，右牆是右緣） */
+  const outer = (/** @type {number} */ y) => (left ? WALL.left.edgeAt330 - S.slope * (y - 330) : WALL.right.edgeAt330 + S.slope * (y - 330));
+  const inner = (/** @type {number} */ y) => outer(y) + (left ? S.face : -S.face);
+  parts.push({ points: [[outer(y0), y0 + dy], [inner(y0), y0 + dy], [inner(y1), y1 + dy], [outer(y1), y1 + dy]], tone: 'face', layer: 0 });
+  for (const band of edgeBands(S.tile)) {
+    const a = dy + band.a;
+    const b = dy + band.b;
+    // 朝桌心的側面：牌背內緣往下平移
+    parts.push({ points: [[inner(y0), y0 + a], [inner(y1), y1 + a], [inner(y1), y1 + b], [inner(y0), y0 + b]], tone: band.tone, layer: band.layer });
+    // 朝畫面的端面（被較近的墩蓋住，只有最近那墩看得到）
+    parts.push({ points: [[outer(y1), y1 + a], [inner(y1), y1 + a], [inner(y1), y1 + b], [outer(y1), y1 + b]], tone: band.tone, layer: band.layer });
+  }
+  const xs = parts.flatMap((p) => p.points.map((q) => q[0]));
+  const ys = parts.flatMap((p) => p.points.map((q) => q[1]));
+  const bx = Math.min(...xs);
+  const by = Math.min(...ys);
+  return { parts, bounds: { x: bx, y: by, w: Math.max(...xs) - bx, h: Math.max(...ys) - by } };
 }
 
 /** 對手副露第 k 組的中心點（佔三個槽位）。 */
@@ -5892,9 +7058,11 @@ Object.defineProperties(exports, {
  *   - 蓋著的牌（kind = null）不帶牌種，也不帶 tileId。
  *   - 被吃碰槓胡拿走的捨牌不畫在牌河（牌已移到對方的副露），牌河後面的牌往前補。
  */
+const { CHAT_PHRASES } = __require("src/core/contracts.js");
 const { LABELS, NAMES, WIND_NAMES, kindOf } = __require("src/core/tiles.js");
+const { wallStacks } = __require("src/core/wall.js");
 const L = __require("src/view/layout.js");
-const { THEME } = __require("src/view/theme.js");
+const { SEAT_LOOKS, THEME } = __require("src/view/theme.js");
 
 /** @typedef {import('../core/contracts.js').Frame} Frame */
 /** @typedef {import('../core/contracts.js').Observation} Observation */
@@ -5905,7 +7073,8 @@ const { THEME } = __require("src/view/theme.js");
 /** @typedef {import('../core/contracts.js').HandResult} HandResult */
 
 /**
- * @typedef {{type:string, label:string, area:string, seat:number|null, index:number, enabled?:boolean}} GroundTruthTag
+ * @typedef {{type:string, label:string, area:string, seat:number|null, index:number, enabled?:boolean, reserved?:number}} GroundTruthTag
+ *   reserved：牌牆那一墩有幾張是留牌（只有 type = 'wall' 有）
  * @typedef {{[key:string]: any, type:string, gt?:GroundTruthTag}} SceneItem
  * @typedef {({shape:'rect', x:number, y:number, w:number, h:number} | {shape:'circle', cx:number, cy:number, r:number}) & {target: HitTarget}} HitRegion
  * @typedef {{width:number, height:number, items:SceneItem[], hits:HitRegion[]}} Scene
@@ -6006,17 +7175,22 @@ class SceneBuilder {
 
   /** @returns {Scene} */
   build() {
+    const headless = this.ui.mode === 'headless';
     this.push({ type: 'background' });
+    if (!headless) this.avatars(); // 三家人物坐在桌子後面，桌框蓋住下半身
+    this.push({ type: 'table' });
     this.topBar();
     this.statusBar();
-    if (this.ui.mode === 'headless') {
+    if (headless) {
       // 無畫面模式：不畫牌桌（也就沒有牌的點擊區），只留頂列、狀態列、提示與面板
       this.headlessOverlay();
       this.panels();
       this.topBarHits();
       return { width: L.WIDTH, height: L.HEIGHT, items: this.items, hits: this.hits };
     }
-    this.badges();
+    this.walls();
+    this.dealerMarker();
+    this.plates();
     this.rivers();
     this.flowers();
     this.racks();
@@ -6028,6 +7202,8 @@ class SceneBuilder {
     this.bottomMelds();
     this.bottomHand();
     this.waitPreview();
+    this.chatBubbles();
+    this.chat();
     this.toast();
     this.pauseIndicator();
     this.panels();
@@ -6234,49 +7410,121 @@ class SceneBuilder {
     }
   }
 
-  // ── 座位徽章 ──────────────────────────────────────────────────────
+  // ── 三家人物、名牌、所在地 ────────────────────────────────────────
 
-  badges() {
-    const P = THEME.panel;
-    for (const position of [1, 2, 3]) {
+  /** 原創動物頭像，位置與大小對齊參考畫面的人物（坐在桌子後面，先畫，桌框會蓋住下半身）。 */
+  avatars() {
+    for (const position of [L.POSITION.RIGHT, L.POSITION.TOP, L.POSITION.LEFT]) {
       const seat = this.seatAt(position);
-      const b = L.BADGES[position];
-      if (!seat || !b) continue;
-      const active = this.active === seat.seat;
-      if (active) {
-        this.push({ type: 'circle', cx: b.cx, cy: b.cy, r: b.r + 7, fill: 'rgba(111,242,200,0.18)', stroke: THEME.accent.mint, lineWidth: 3 });
-      }
+      const spot = L.SEAT_SPOTS[position];
+      if (!seat || !spot) continue;
+      const look = SEAT_LOOKS[seat.seat] ?? SEAT_LOOKS[0];
+      const a = spot.avatar;
+      const result = this.obs.result;
+      const mood = result?.type === 'win' ? (result.winner === seat.seat ? 'happy' : result.loser === seat.seat ? 'sad' : 'normal') : 'normal';
       this.push({
-        type: 'circle', cx: b.cx, cy: b.cy, r: b.r,
-        fill: { kind: 'radial', x0: b.cx - 8, y0: b.cy - 10, r0: 4, x1: b.cx, y1: b.cy, r1: b.r, stops: [[0, '#3a5566'], [1, '#14222c']] },
-        stroke: P.border, lineWidth: 2,
+        type: 'avatar', kind: look.avatar, outfit: look.outfit, cx: a.cx, cy: a.cy, r: a.r, mood,
+        active: this.active === seat.seat, facing: position === L.POSITION.LEFT ? 1 : position === L.POSITION.RIGHT ? -1 : 0,
+        x: a.cx - a.r, y: a.cy - a.r, w: a.r * 2, h: a.r * 2,
+        gt: { type: 'avatar', label: look.avatar, area: 'avatar', seat: seat.seat, index: position },
       });
-      this.text(b.cx, b.cy + 1, WIND_NAMES[seat.wind], { size: 26, weight: 'bold', align: 'center', family: 'tile', color: '#f6e7c1' });
+    }
+  }
+
+  /** 名牌（風位、名字、分數、聽牌）與所在地標籤。 */
+  plates() {
+    const P = THEME.panel;
+    for (const position of [L.POSITION.RIGHT, L.POSITION.TOP, L.POSITION.LEFT]) {
+      const seat = this.seatAt(position);
+      const spot = L.SEAT_SPOTS[position];
+      if (!seat || !spot) continue;
+      const look = SEAT_LOOKS[seat.seat] ?? SEAT_LOOKS[0];
+      const active = this.active === seat.seat;
+      // 所在地（參考畫面右邊那家：978..1073 × 330..355）
+      const loc = spot.location;
+      this.push({ type: 'roundRect', x: loc.x, y: loc.y, w: loc.w, h: loc.h, r: 6, fill: 'rgba(8,14,20,0.6)', stroke: 'rgba(255,255,255,0.8)', lineWidth: 1 });
+      this.push({ type: 'icon', name: 'pin', cx: loc.x + 13, cy: loc.y + loc.h / 2, size: 15, color: '#ffffff' });
+      this.text(loc.x + 25, loc.y + loc.h / 2 + 1, look.location, { size: 15, weight: 'bold', maxWidth: loc.w - 30 });
+      // 名牌
+      const p = spot.plate;
+      this.push({
+        type: 'roundRect', x: p.x, y: p.y, w: p.w, h: p.h, r: 12,
+        fill: active ? 'rgba(14,44,40,0.9)' : 'rgba(8,16,22,0.84)', stroke: active ? THEME.accent.mint : 'rgba(212,168,75,0.7)', lineWidth: active ? 2.5 : 1.2,
+        gt: { type: 'plate', label: seat.name, area: 'plate', seat: seat.seat, index: position },
+      });
+      const dcx = p.x + 25;
+      const dcy = p.y + p.h / 2;
+      this.push({
+        type: 'circle', cx: dcx, cy: dcy, r: 17,
+        fill: { kind: 'radial', x0: dcx - 5, y0: dcy - 7, r0: 3, x1: dcx, y1: dcy, r1: 17, stops: [[0, '#3a5566'], [1, '#14222c']] },
+        stroke: seat.isDealer ? '#ff6f61' : P.border, lineWidth: seat.isDealer ? 2.5 : 1.5,
+      });
+      this.text(dcx, dcy + 1, WIND_NAMES[seat.wind], { size: 20, weight: 'bold', align: 'center', family: 'tile', color: '#f6e7c1' });
       const score = this.obs.match.scores[seat.seat] ?? seat.score ?? 0;
       const scoreColor = score > 0 ? P.positive : score < 0 ? P.negative : P.text;
-      /** @type {Array<[string, string, string]>} */
-      const chips = [];
-      if (seat.isDealer) chips.push([this.obs.match.dealerStreak > 0 ? `莊 連${this.obs.match.dealerStreak}` : '莊', '#ff6f61', '#fff']);
-      if (seat.ready?.declared) chips.push([seat.ready.earth ? '地聽' : '聽', THEME.accent.amber, '#2a1600']);
-      if (seat.autoPlay) chips.push(['代打', '#8fa3b0', '#10202a']);
-      if (position === 2) {
-        this.text(b.cx + b.r + 12, b.cy - 11, seat.name, { size: 16, weight: 'bold', maxWidth: 150 });
-        this.text(b.cx + b.r + 12, b.cy + 13, signed(score), { size: 15, color: scoreColor });
-        let x = b.cx - b.r - 10;
-        for (const [label, fill, color] of chips) {
-          const w = Math.max(22, label.length * 12 + 10);
-          x -= w + 4;
-          this.chip(x, b.cy - 10, label, fill, color, 12);
-        }
-      } else {
-        this.text(b.cx, b.cy + b.r + 16, seat.name, { size: 15, weight: 'bold', align: 'center', maxWidth: 120 });
-        this.text(b.cx, b.cy + b.r + 36, signed(score), { size: 14, align: 'center', color: scoreColor });
-        let x = b.cx - b.r - 4;
-        for (const [label, fill, color] of chips) {
-          const w = this.chip(x, b.cy - b.r - 22, label, fill, color, 12);
-          x += w + 4;
-        }
+      const tx = p.x + 50;
+      let nameW = p.w - 56;
+      if (seat.ready?.declared) {
+        const label = seat.ready.earth ? '地聽' : '聽';
+        const w = Math.max(22, label.length * 12 + 10);
+        this.chip(p.x + p.w - w - 6, p.y + 6, label, THEME.accent.amber, '#2a1600', 12);
+        nameW -= w + 4;
       }
+      this.text(tx, p.y + 16, seat.name, { size: 15, weight: 'bold', maxWidth: nameW });
+      this.text(tx, p.y + 37, signed(score), { size: 14, color: scoreColor });
+      if (seat.isDealer) {
+        const streak = this.obs.match.dealerStreak;
+        this.chip(p.x + p.w - (streak > 0 ? 52 : 28), p.y + p.h - 23, streak > 0 ? `莊${streak}` : '莊', '#ff6f61', '#fff', 12);
+      }
+      if (seat.autoPlay) this.chip(p.x + p.w - 40, p.y - 12, '代打', '#8fa3b0', '#10202a', 12);
+    }
+  }
+
+  // ── 牌牆與莊家標記 ────────────────────────────────────────────────
+
+  /** 四面牌牆（每墩上下兩張；留牌整張變暗）。由遠到近畫，近的墩蓋住遠的墩的端面。 */
+  walls() {
+    const w = this.obs.wall;
+    if (!w || w.head == null || w.tail == null || w.breakSeat == null || w.breakStack == null) return;
+    const stacks = wallStacks(/** @type {Required<typeof w>} */ (w));
+    for (const position of [L.POSITION.TOP, L.POSITION.LEFT, L.POSITION.RIGHT, L.POSITION.BOTTOM]) {
+      const seat = L.seatAtPosition(position, this.viewer);
+      const list = stacks[seat];
+      const ordered = position === L.POSITION.LEFT ? [...list].reverse() : list;
+      for (const st of ordered) {
+        if (st.tiles.length === 0) continue;
+        const shape = L.wallStackShape(position, st.index, st.tiles.length);
+        const reserved = st.tiles.filter((t) => t.reserved).length;
+        this.push({
+          type: 'wallStack', ...shape.bounds,
+          parts: shape.parts.map((part) => ({ points: part.points, tone: part.tone, reserved: st.tiles[Math.min(part.layer, st.tiles.length - 1)].reserved })),
+          gt: { type: 'wall', label: String(st.tiles.length), area: 'wall', seat, index: st.index, reserved },
+        });
+      }
+    }
+  }
+
+  /** 桌上的莊家標記（對家坐莊時與參考畫面同位置），旁邊的三角形指向莊家。 */
+  dealerMarker() {
+    const dealer = this.obs.seats.find((s) => s.isDealer);
+    if (!dealer) return;
+    const position = this.positionOf(dealer.seat);
+    const spot = L.DEALER_MARKER.spots[position];
+    const { w, h, depth } = L.DEALER_MARKER;
+    const x = spot.cx - w / 2;
+    const y = spot.cy - (h + depth) / 2;
+    this.push({ type: 'roundRect', x, y: y + depth, w, h, r: 7, fill: '#5a0f1c', shadow: { color: 'rgba(0,0,0,0.45)', blur: 6, x: 0, y: 3 } });
+    this.push({
+      type: 'roundRect', x, y, w, h, r: 7,
+      fill: { kind: 'linear', x0: 0, y0: y, x1: 0, y1: y + h, stops: [[0, '#e0475a'], [1, '#a3192e']] },
+      stroke: '#ffd98a', lineWidth: 1.5,
+      gt: { type: 'dealer', label: '莊', area: 'table', seat: dealer.seat, index: position },
+    });
+    this.text(spot.cx, y + h / 2 + 1, '莊', { size: 19, weight: 'bold', align: 'center', family: 'tile', color: '#ffe7a8', stroke: 'rgba(80,0,10,0.6)', strokeWidth: 2 });
+    if (spot.arrow) {
+      const [dx, dy] = { up: [0, -1], right: [1, 0], down: [0, 1], left: [-1, 0] }[spot.arrow];
+      const off = (dx !== 0 ? w : h + depth) / 2 + 9;
+      this.push({ type: 'triangle', cx: spot.cx + dx * off, cy: spot.cy + dy * off, size: 11, dir: spot.arrow, fill: '#fff6e0', stroke: 'rgba(60,20,20,0.5)' });
     }
   }
 
@@ -6289,30 +7537,31 @@ class SceneBuilder {
   // ── 牌河 ──────────────────────────────────────────────────────────
 
   rivers() {
-    /** @type {Array<{d:import('../core/contracts.js').DiscardView, spot:{x:number,y:number}, seat:number, i:number}>} */
+    /** @type {Array<{d:import('../core/contracts.js').DiscardView, spot:{x:number,y:number}, g:{w:number,h:number,edge:number}, seat:number, i:number}>} */
     const all = [];
     for (let position = 0; position < 4; position++) {
       const seat = this.seatAt(position);
       if (!seat) continue;
       const shown = seat.discards.filter((d) => !d.claimed);
       const spots = L.riverPositions(position, shown.length, position === 0 ? seat.flowers.length : 0);
-      shown.forEach((d, i) => all.push({ d, spot: spots[i], seat: seat.seat, i }));
+      const g = L.RIVER_GRIDS[position];
+      shown.forEach((d, i) => all.push({ d, spot: spots[i], g, seat: seat.seat, i }));
     }
     all.sort((a, b) => a.spot.y - b.spot.y);
     const last = this.obs.lastDiscard;
     /** @type {SceneItem[]} */
     const marks = [];
-    for (const { d, spot, seat, i } of all) {
+    for (const { d, spot, g, seat, i } of all) {
       const latest = last != null && last.tile === d.tile && last.seat === seat;
-      this.tile({ x: spot.x, y: spot.y, w: L.RIVER.tileW, h: L.RIVER.tileH }, d.tile, 'flat', {
-        edge: L.RIVER.edge, area: 'river', seat, index: i, outline: latest ? 'latest' : null,
+      this.tile({ x: spot.x, y: spot.y, w: g.w, h: g.h }, d.tile, 'flat', {
+        edge: g.edge, area: 'river', seat, index: i, outline: latest ? 'latest' : null,
       });
       if (d.readyDeclared) {
-        marks.push({ type: 'circle', cx: spot.x + 30, cy: spot.y + 5, r: 8, fill: THEME.accent.amber, stroke: '#3b2300', lineWidth: 1, forTileId: d.tile });
-        marks.push({ type: 'text', x: spot.x + 30, y: spot.y + 5.5, text: '聽', size: 10, color: '#2a1600', align: 'center', baseline: 'middle', weight: 'bold', family: 'ui', forTileId: d.tile });
+        marks.push({ type: 'circle', cx: spot.x + g.w - 5, cy: spot.y + 5, r: 8, fill: THEME.accent.amber, stroke: '#3b2300', lineWidth: 1, forTileId: d.tile });
+        marks.push({ type: 'text', x: spot.x + g.w - 5, y: spot.y + 5.5, text: '聽', size: 10, color: '#2a1600', align: 'center', baseline: 'middle', weight: 'bold', family: 'ui', forTileId: d.tile });
       }
       if (latest) {
-        marks.push({ type: 'triangle', cx: spot.x + L.RIVER.tileW / 2, cy: spot.y - 7, size: 9, dir: 'down', fill: THEME.tile.latest, stroke: '#073b4c', forTileId: d.tile });
+        marks.push({ type: 'triangle', cx: spot.x + g.w / 2, cy: spot.y - 7, size: 9, dir: 'down', fill: THEME.tile.latest, stroke: '#073b4c', forTileId: d.tile });
       }
     }
     for (const m of marks) this.push(m);
@@ -6326,7 +7575,7 @@ class SceneBuilder {
       if (!seat) continue;
       seat.flowers.forEach((id, i) => {
         if (position === 0) {
-          this.tile(L.bottomFlowerRect(i), id, 'flat', { edge: L.FLOWER.edge, area: 'flower', seat: seat.seat, index: i });
+          this.tile(L.bottomFlowerRect(i, seat.flowers.length), id, 'flat', { edge: L.FLOWER.edge, area: 'flower', seat: seat.seat, index: i });
         } else {
           this.tile(L.opponentFlowerRect(position, i), id, 'flat', { edge: 4, area: 'flower', seat: seat.seat, index: i });
         }
@@ -6680,6 +7929,54 @@ class SceneBuilder {
     });
   }
 
+  // ── 快速聊天 ──────────────────────────────────────────────────────
+
+  /** 左上角半透明的聊天鈕；點開後列出短句。旁觀時沒有（沒有自己的座位）。 */
+  chat() {
+    if (this.viewer < 0) return;
+    const C = L.CHAT;
+    const b = C.button;
+    const open = Boolean(this.ui.chat?.open);
+    this.push({
+      type: 'circle', cx: b.cx, cy: b.cy, r: b.r,
+      fill: open ? 'rgba(22,52,58,0.9)' : 'rgba(14,28,36,0.5)',
+      stroke: open ? THEME.accent.mint : 'rgba(255,255,255,0.55)', lineWidth: open ? 2 : 1.2,
+      gt: { type: 'button', label: '聊天', area: 'chat', seat: null, index: 0, enabled: true },
+    });
+    this.push({ type: 'icon', name: 'chat', cx: b.cx, cy: b.cy + 1, size: 34, color: 'rgba(255,255,255,0.9)' });
+    this.hit({ shape: 'circle', cx: b.cx, cy: b.cy, r: b.r }, { kind: 'chat' });
+    if (!open) return;
+    const M = C.menu;
+    const h = M.pad * 2 + CHAT_PHRASES.length * M.rowH;
+    this.push({
+      type: 'roundRect', x: M.x, y: M.y, w: M.w, h, r: 12, fill: THEME.panel.fill, stroke: THEME.panel.border, lineWidth: 1.5,
+      shadow: { color: 'rgba(0,0,0,0.5)', blur: 12, x: 0, y: 4 },
+    });
+    CHAT_PHRASES.forEach((phrase, i) => {
+      const y = M.y + M.pad + i * M.rowH;
+      if (i > 0) this.push({ type: 'line', x1: M.x + 12, y1: y + 0.5, x2: M.x + M.w - 12, y2: y + 0.5, stroke: 'rgba(255,255,255,0.12)', lineWidth: 1 });
+      this.push({ type: 'rect', x: M.x + 4, y, w: M.w - 8, h: M.rowH, fill: 'rgba(0,0,0,0)', gt: { type: 'button', label: phrase, area: 'chatMenu', seat: null, index: i, enabled: true } });
+      this.text(M.x + 16, y + M.rowH / 2 + 1, phrase, { size: 16, maxWidth: M.w - 28 });
+      this.hit({ shape: 'rect', x: M.x + 4, y, w: M.w - 8, h: M.rowH }, { kind: 'chatPhrase', index: i });
+    });
+  }
+
+  /** 說話那家旁邊的對話框（幾秒後由 runtime 移除；不攔點擊）。 */
+  chatBubbles() {
+    (this.ui.chat?.bubbles ?? []).forEach((bubble, i) => {
+      const position = this.positionOf(bubble.seat);
+      const text = String(bubble.text);
+      const r = L.chatBubbleRect(position, Math.min(240, 30 + [...text].length * 16));
+      this.push({
+        type: 'bubble', x: r.x, y: r.y, w: r.w, h: r.h, r: r.h / 2, tail: r.tail,
+        fill: '#fffaf0', stroke: 'rgba(70,46,12,0.6)', lineWidth: 2,
+        shadow: { color: 'rgba(0,0,0,0.35)', blur: 8, x: 0, y: 3 },
+        gt: { type: 'chat', label: text, area: 'chat', seat: bubble.seat, index: i },
+      });
+      this.text(r.x + r.w / 2, r.y + r.h / 2 + 1, text, { size: 16, weight: 'bold', align: 'center', color: '#3a2508', maxWidth: r.w - 16 });
+    });
+  }
+
   // ── 提示、暫停、無畫面 ────────────────────────────────────────────
 
   toast() {
@@ -6990,6 +8287,7 @@ define("src/view/theme.js", function (exports, __require) {
 Object.defineProperties(exports, {
   "FONTS": { enumerable: true, get: () => FONTS },
   "THEME": { enumerable: true, get: () => THEME },
+  "SEAT_LOOKS": { enumerable: true, get: () => SEAT_LOOKS },
   "font": { enumerable: true, get: () => font },
 });
 // @ts-check
@@ -7006,6 +8304,18 @@ const FONTS = Object.freeze({
 const THEME = Object.freeze({
   background: Object.freeze({ outer: '#071b22', inner: '#0f3b40' }),
   felt: Object.freeze({ center: '#1f6b5f', mid: '#17534c', edge: '#0c3133', rim: '#0a2629', line: 'rgba(212,168,75,0.22)' }),
+  /** 桌框：深胡桃木色，內緣一條金線 */
+  rim: Object.freeze({ top: '#6e4a30', mid: '#4b3121', bottom: '#2a1b12', highlight: 'rgba(255,224,178,0.22)', inlay: 'rgba(212,168,75,0.62)' }),
+  /** 牌牆：牌背藍、側邊牌面米色；留牌整墩變暗 */
+  wall: Object.freeze({
+    face: Object.freeze(['#3a6cb5', '#24488a']),
+    back: '#162d57',
+    cream: '#ece3cc',
+    dimFace: Object.freeze(['#243655', '#1a2944']),
+    dimBack: '#101b30',
+    dimCream: '#66706f',
+    line: 'rgba(2,8,20,0.62)',
+  }),
   tile: Object.freeze({
     face: '#f8f4e9',
     faceShade: '#e7dfcb',
@@ -7049,6 +8359,17 @@ const THEME = Object.freeze({
     cancel: Object.freeze(['#55656f', '#2c373e']),
   }),
 });
+
+/**
+ * 每個座位的原創頭像與所在地（純裝飾，跟著座位走；旁觀或換座時仍是同一個角色）。
+ * 頭像是自行用幾何圖形畫的動物角色，與參考畫面的人物無關。
+ */
+const SEAT_LOOKS = Object.freeze([
+  Object.freeze({ avatar: 'cat', location: '台北市', outfit: '#3d7f9e' }),
+  Object.freeze({ avatar: 'tiger', location: '新北市', outfit: '#2f4f7f' }),
+  Object.freeze({ avatar: 'rabbit', location: '台中市', outfit: '#7b5cc0' }),
+  Object.freeze({ avatar: 'panda', location: '高雄市', outfit: '#2e8b6e' }),
+]);
 
 /** 組 canvas font 字串。 */
 function font(/** @type {number} */ size, /** @type {'ui'|'tile'} */ family = 'ui', /** @type {string|number} */ weight = 'normal') {

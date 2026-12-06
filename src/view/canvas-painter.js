@@ -4,7 +4,8 @@
  * 呼叫前，ctx 的座標轉換必須已設成「1150×720 邏輯座標 → 實際像素」。
  * 這裡只照指令畫，不做版面決定，所以 groundTruth() 的座標就是畫出來的位置。
  */
-import { WIDTH, HEIGHT } from './layout.js';
+import { paintAvatar } from './avatar-painter.js';
+import { WIDTH, HEIGHT, TABLE } from './layout.js';
 import { THEME, font } from './theme.js';
 import { roundRectPath } from './tile-painter.js';
 
@@ -13,15 +14,10 @@ import { roundRectPath } from './tile-painter.js';
 /** @typedef {import('./tile-painter.js').TilePainter} TilePainter */
 
 /**
- * 桌面（透視梯形），邊線沿著左右兩家牌架的斜線。
- * @type {ReadonlyArray<readonly [number, number]>}
+ * 桌面（透視梯形，量自參考畫面；見 layout.js 的 TABLE）：左上、右上、右下、左下。
+ * @type {ReadonlyArray<ReadonlyArray<number>>}
  */
-export const TABLE_OUTLINE = Object.freeze([
-  Object.freeze(/** @type {const} */ ([311, 150])),
-  Object.freeze(/** @type {const} */ ([835, 150])),
-  Object.freeze(/** @type {const} */ ([1100, 556])),
-  Object.freeze(/** @type {const} */ ([66, 556])),
-]);
+export const TABLE_OUTLINE = TABLE.felt;
 
 /**
  * @typedef {Object} PaintOptions
@@ -66,6 +62,18 @@ export function paintItem(ctx, item, tiles, ps = 1) {
   switch (item.type) {
     case 'background':
       paintBackground(ctx);
+      break;
+    case 'table':
+      paintTable(ctx);
+      break;
+    case 'wallStack':
+      paintWallStack(ctx, item, ps);
+      break;
+    case 'avatar':
+      paintAvatar(ctx, /** @type {any} */ (item));
+      break;
+    case 'bubble':
+      paintBubble(ctx, item, ps);
       break;
     case 'band':
       paintBand(ctx, item);
@@ -160,70 +168,266 @@ function fillAndStroke(ctx, item, ps) {
   }
 }
 
-/** @param {CanvasRenderingContext2D} ctx */
-function tablePath(ctx) {
+/**
+ * 多邊形路徑，指定的角畫成圓角（radii[i] = 第 i 個頂點的圓角半徑，0 = 尖角）。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {ReadonlyArray<ReadonlyArray<number>>} pts
+ * @param {ReadonlyArray<number>} radii
+ */
+function roundedPolygon(ctx, pts, radii) {
+  const n = pts.length;
+  const last = pts[n - 1];
+  const first = pts[0];
   ctx.beginPath();
-  TABLE_OUTLINE.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.moveTo((last[0] + first[0]) / 2, (last[1] + first[1]) / 2);
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % n];
+    if (radii[i] > 0) ctx.arcTo(p[0], p[1], q[0], q[1], radii[i]);
+    else ctx.lineTo(p[0], p[1]);
+  }
   ctx.closePath();
 }
 
+/** @param {CanvasRenderingContext2D} ctx */
+function feltPath(ctx) {
+  roundedPolygon(ctx, TABLE.felt, [TABLE.cornerRadius, TABLE.cornerRadius, 0, 0]);
+}
+
+/** @param {CanvasRenderingContext2D} ctx */
+function rimPath(ctx) {
+  roundedPolygon(ctx, TABLE.rim, [TABLE.cornerRadius + 14, TABLE.cornerRadius + 14, 0, 0]);
+}
+
+/** 背景光點：x, y, 半徑, 不透明度（固定位置） */
+const BOKEH = Object.freeze([
+  [196, 96, 26, 0.16], [262, 150, 14, 0.12], [410, 82, 18, 0.1], [736, 92, 22, 0.12],
+  [930, 74, 16, 0.12], [1010, 300, 20, 0.1], [140, 330, 18, 0.08], [880, 150, 12, 0.1],
+]);
+
 /**
- * 原創背景：深青色房間、透視梯形牌桌、桌心淡金色菱形。沒有人物、風景或參考遊戲的元素。
+ * 原創背景：深青色的房間、桌子上方一圈暖光、淡淡的格窗線與幾顆柔和的光點。
+ * 沒有人物、風景或參考遊戲的元素。
  * @param {CanvasRenderingContext2D} ctx
  */
 function paintBackground(ctx) {
-  const F = THEME.felt;
   const B = THEME.background;
   const room = ctx.createLinearGradient(0, 0, 0, HEIGHT);
   room.addColorStop(0, B.inner);
   room.addColorStop(1, B.outer);
   ctx.fillStyle = room;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  const glow = ctx.createRadialGradient(575, 40, 20, 575, 120, 620);
-  glow.addColorStop(0, 'rgba(111,242,200,0.10)');
+  const glow = ctx.createRadialGradient(575, 60, 20, 575, 140, 640);
+  glow.addColorStop(0, 'rgba(255,214,150,0.16)');
+  glow.addColorStop(0.45, 'rgba(111,242,200,0.07)');
   glow.addColorStop(1, 'rgba(111,242,200,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  // 牆上的格窗線條（很淡，只在桌子後方的空間）
+  ctx.strokeStyle = 'rgba(212,168,75,0.07)';
+  ctx.lineWidth = 2;
+  for (const x0 of [330, 820]) {
+    ctx.beginPath();
+    for (let k = 0; k < 5; k++) {
+      ctx.moveTo(x0 - 60 + k * 30, 72);
+      ctx.lineTo(x0 - 60 + k * 30, 176);
+    }
+    ctx.moveTo(x0 - 70, 104);
+    ctx.lineTo(x0 + 70, 104);
+    ctx.moveTo(x0 - 70, 146);
+    ctx.lineTo(x0 + 70, 146);
+    ctx.stroke();
+  }
+  for (const [x, y, r, a] of BOKEH) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(255,220,160,${a})`);
+    g.addColorStop(1, 'rgba(255,220,160,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const vignette = ctx.createRadialGradient(575, 360, 300, 575, 360, 780);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(1, 'rgba(0,0,0,0.38)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+}
+
+/**
+ * 牌桌：深胡桃木桌框（上緣與左右兩側，量自參考畫面）、內緣金線、桌面絨布與桌心淡金色紋章。
+ * @param {CanvasRenderingContext2D} ctx
+ */
+function paintTable(ctx) {
+  const R = THEME.rim;
+  const F = THEME.felt;
+  // 桌框
+  rimPath(ctx);
+  const wood = ctx.createLinearGradient(0, TABLE.rim[0][1], 0, HEIGHT);
+  wood.addColorStop(0, R.top);
+  wood.addColorStop(0.3, R.mid);
+  wood.addColorStop(1, R.bottom);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = wood;
+  ctx.fill();
+  ctx.restore();
+  // 木紋：幾道很淡的線，順著桌框
+  ctx.save();
+  rimPath(ctx);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255,220,180,0.06)';
+  ctx.lineWidth = 1.2;
+  const [tl, tr, br, bl] = TABLE.rim;
+  for (let k = 0; k < 6; k++) {
+    const t = 4 + k * 2.8;
+    ctx.beginPath();
+    ctx.moveTo(bl[0] + t * 1.4, HEIGHT);
+    ctx.lineTo(tl[0] + t * 0.8, tl[1] + t);
+    ctx.lineTo(tr[0] - t * 0.8, tr[1] + t);
+    ctx.lineTo(br[0] - t * 1.4, HEIGHT);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // 桌框外緣的高光
+  rimPath(ctx);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = R.highlight;
+  ctx.stroke();
 
   // 桌面
-  tablePath(ctx);
-  const felt = ctx.createRadialGradient(575, 330, 30, 575, 360, 640);
+  feltPath(ctx);
+  const felt = ctx.createRadialGradient(575, 380, 40, 575, 420, 640);
   felt.addColorStop(0, F.center);
   felt.addColorStop(0.55, F.mid);
   felt.addColorStop(1, F.edge);
   ctx.fillStyle = felt;
   ctx.fill();
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 14;
-  ctx.strokeStyle = F.rim;
-  ctx.stroke();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(212,168,75,0.38)';
-  ctx.stroke();
-
-  // 桌心淡金色菱形
   ctx.save();
-  ctx.translate(575, 318);
+  feltPath(ctx);
+  ctx.clip();
+  // 內側陰影：桌框在桌面上投下的暗邊
+  ctx.lineWidth = 22;
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.stroke();
+  const top = TABLE.felt[0][1];
+  const shade = ctx.createLinearGradient(0, top, 0, top + 30);
+  shade.addColorStop(0, 'rgba(0,0,0,0.34)');
+  shade.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, top, WIDTH, 30);
+  // 桌心淡金色紋章
+  ctx.translate(575, 340);
   ctx.strokeStyle = F.line;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(0, -62);
-  ctx.lineTo(62, 0);
-  ctx.lineTo(0, 62);
-  ctx.lineTo(-62, 0);
+  ctx.moveTo(0, -64);
+  ctx.lineTo(96, 0);
+  ctx.lineTo(0, 64);
+  ctx.lineTo(-96, 0);
   ctx.closePath();
   ctx.stroke();
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(0, 0, 34, 0, Math.PI * 2);
+  ctx.ellipse(0, 0, 58, 38, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
+  // 內緣金線
+  feltPath(ctx);
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = R.inlay;
+  ctx.stroke();
+}
 
-  const vignette = ctx.createRadialGradient(575, 360, 320, 575, 360, 780);
-  vignette.addColorStop(0, 'rgba(0,0,0,0)');
-  vignette.addColorStop(1, 'rgba(0,0,0,0.34)');
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+/**
+ * 牌牆的一墩：照 layout.wallStackShape 的多邊形上色（留牌整張變暗），最上層牌背描邊。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {SceneItem} item
+ * @param {number} ps
+ */
+function paintWallStack(ctx, item, ps) {
+  const W = THEME.wall;
+  for (const part of item.parts ?? []) {
+    const pts = part.points;
+    if (!pts?.length) continue;
+    ctx.beginPath();
+    pts.forEach((/** @type {number[]} */ p, /** @type {number} */ i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+    ctx.closePath();
+    if (part.tone === 'face') {
+      const [c0, c1] = part.reserved ? W.dimFace : W.face;
+      const g = ctx.createLinearGradient(pts[0][0], pts[0][1], pts[2][0], pts[2][1]);
+      g.addColorStop(0, c0);
+      g.addColorStop(1, c1);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.lineWidth = 1 / Math.max(1, ps);
+      ctx.strokeStyle = W.line;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = part.tone === 'back' ? (part.reserved ? W.dimBack : W.back) : part.reserved ? W.dimCream : W.cream;
+      ctx.fill();
+    }
+  }
+}
+
+/**
+ * 對話框：圓角框身加一個指向說話者的尾巴（框身與尾巴一起填色，接縫不露線）。
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {SceneItem} item
+ * @param {number} ps
+ */
+function paintBubble(ctx, item, ps) {
+  const { x, y, w, h } = item;
+  const tail = item.tail ?? { x: x + 20, y: y + h + 10 };
+  const half = 7;
+  /** @type {number[][]} 尾巴底邊的兩端（貼在框身最靠近尖端的那一邊） */
+  let base;
+  if (tail.y >= y + h) {
+    const bx = Math.max(x + 14, Math.min(x + w - 14, tail.x));
+    base = [[bx - half, y + h - 1], [bx + half, y + h - 1]];
+  } else if (tail.y <= y) {
+    const bx = Math.max(x + 14, Math.min(x + w - 14, tail.x));
+    base = [[bx + half, y + 1], [bx - half, y + 1]];
+  } else if (tail.x <= x) {
+    const by = Math.max(y + 10, Math.min(y + h - 10, tail.y));
+    base = [[x + 1, by - half], [x + 1, by + half]];
+  } else {
+    const by = Math.max(y + 10, Math.min(y + h - 10, tail.y));
+    base = [[x + w - 1, by + half], [x + w - 1, by - half]];
+  }
+  const path = () => {
+    roundRectPath(ctx, x, y, w, h, item.r ?? h / 2);
+    ctx.moveTo(base[0][0], base[0][1]);
+    ctx.lineTo(tail.x, tail.y);
+    ctx.lineTo(base[1][0], base[1][1]);
+    ctx.closePath();
+  };
+  const fill = styleOf(ctx, item.fill ?? '#ffffff');
+  path();
+  if (item.shadow) {
+    ctx.shadowColor = item.shadow.color;
+    ctx.shadowBlur = (item.shadow.blur ?? 0) * ps;
+    ctx.shadowOffsetX = (item.shadow.x ?? 0) * ps;
+    ctx.shadowOffsetY = (item.shadow.y ?? 0) * ps;
+  }
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  if (item.stroke) {
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = item.lineWidth ?? 1.5;
+    ctx.strokeStyle = styleOf(ctx, item.stroke);
+    ctx.stroke();
+    // 再填一次蓋掉框身與尾巴接縫的線
+    path();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
 }
 
 /**
@@ -321,6 +525,33 @@ function paintIcon(ctx, item) {
       ctx.stroke();
       break;
     }
+    case 'pin':
+      // 地圖定位針：圓頭往下收成尖端，中間一個小孔
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.14, s * 0.32, Math.PI * 0.82, Math.PI * 2.18);
+      ctx.lineTo(cx, cy + s * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.14, s * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+      break;
+    case 'chat':
+      // 對話框外框＋三個點
+      ctx.lineWidth = Math.max(1.5, s * 0.07);
+      roundRectPath(ctx, cx - s * 0.42, cy - s * 0.32, s * 0.84, s * 0.56, s * 0.2);
+      ctx.moveTo(cx - s * 0.2, cy + s * 0.24);
+      ctx.lineTo(cx - s * 0.3, cy + s * 0.42);
+      ctx.lineTo(cx - s * 0.02, cy + s * 0.24);
+      ctx.stroke();
+      for (const dx of [-0.2, 0, 0.2]) {
+        ctx.beginPath();
+        ctx.arc(cx + dx * s, cy - s * 0.04, s * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
     case 'eye':
     case 'eyeOff':
       ctx.lineWidth = Math.max(1.5, s * 0.09);

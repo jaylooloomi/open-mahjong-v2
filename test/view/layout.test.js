@@ -63,15 +63,21 @@ test('等比縮放置中，fixedScale = 1 為原尺寸', () => {
   assert.deepEqual(L.toLogical(287.5, 180, 575, 360), { x: 575, y: 360 });
 });
 
-test('牌河：兩排內照參考格線，下方第二排從花牌後開始', () => {
+test('牌河：兩排內照格線，下方第二排從花牌後開始，對家的牌小一號', () => {
   const bottom = L.riverPositions(L.POSITION.BOTTOM, 12);
-  assert.deepEqual(bottom[0], { x: 251, y: 441, row: 0 });
-  assert.equal(bottom[9].x, 251 + 9 * 36);
-  assert.deepEqual(bottom[10], { x: 251, y: 481, row: 1 });
-  assert.equal(L.riverPositions(L.POSITION.BOTTOM, 12, 3)[10].x, 251 + 3 * 36);
-  assert.deepEqual(L.riverPositions(L.POSITION.TOP, 3).map((p) => p.x), [721, 685, 649]);
-  assert.deepEqual(L.riverPositions(L.POSITION.RIGHT, 1)[0], { x: 804, y: 317, row: 0 });
-  assert.deepEqual(L.riverPositions(L.POSITION.LEFT, 1)[0], { x: 312, y: 317, row: 0 });
+  assert.deepEqual(bottom[0], { x: 245, y: 441, row: 0 });
+  assert.equal(bottom[8].x, 245 + 8 * 36);
+  assert.deepEqual(bottom[9], { x: 245, y: 481, row: 1 });
+  assert.equal(L.riverPositions(L.POSITION.BOTTOM, 12, 3)[9].x, 245 + 3 * 36);
+  assert.deepEqual(L.riverPositions(L.POSITION.TOP, 3).map((p) => p.x), [721, 689, 657]);
+  assert.deepEqual(L.riverPositions(L.POSITION.RIGHT, 1)[0], { x: 796, y: 317, row: 0 });
+  assert.deepEqual(L.riverPositions(L.POSITION.LEFT, 1)[0], { x: 319, y: 317, row: 0 });
+  assert.ok(L.RIVER_GRIDS[L.POSITION.TOP].w < L.RIVER.tileW && L.RIVER_GRIDS[L.POSITION.TOP].h < L.RIVER.tileH);
+  // 左右兩家的牌河以桌面中央（倒數圓盤）左右對稱
+  const cx = L.TIMER.center[0];
+  const leftInner = L.RIVER_GRIDS[3].x + 5 * 36 + L.RIVER.tileW;
+  const rightInner = L.RIVER_GRIDS[1].x - 5 * 36;
+  assert.equal(cx - leftInner, rightInner - cx);
 });
 
 test('牌河超過兩排時壓縮間距，仍留在原本的區域', () => {
@@ -90,13 +96,16 @@ test('牌河超過兩排時壓縮間距，仍留在原本的區域', () => {
   }
 });
 
-test('下方花牌不與第二排牌河重疊', () => {
+test('下方花牌不與第二排牌河重疊；超過五張時壓縮，佔的寬度不變', () => {
   for (let flowers = 1; flowers <= 8; flowers++) {
     const spots = L.riverPositions(L.POSITION.BOTTOM, 20, flowers);
-    const lastFlower = L.bottomFlowerRect(flowers - 1);
+    const lastFlower = L.bottomFlowerRect(flowers - 1, flowers);
     const firstRow1 = spots.find((s) => s.row === 1);
     assert.ok(firstRow1 && firstRow1.x >= lastFlower.x + lastFlower.w, `花牌 ${flowers} 張時重疊`);
+    assert.ok(spots.filter((s) => s.row === 1).length >= 4, `花牌 ${flowers} 張時第二排至少 4 格`);
   }
+  assert.equal(L.bottomFlowerRect(7, 8).x, L.bottomFlowerRect(4, 5).x);
+  assert.equal(L.bottomFlowerRect(2, 3).x, L.FLOWER.x + 2 * L.FLOWER.dx);
 });
 
 test('對手牌架：上方由右往左（對家自己的左手邊在畫面右側），左右兩家越近越大', () => {
@@ -111,12 +120,67 @@ test('對手花牌列不碰到牌河與牌架', () => {
   /** @param {{x:number,y:number,w:number,h:number}} a @param {{x:number,y:number,w:number,h:number}} b */
   const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   for (const position of [L.POSITION.RIGHT, L.POSITION.TOP, L.POSITION.LEFT]) {
-    const river = L.riverPositions(position, 14).map((p) => ({ x: p.x, y: p.y, w: L.RIVER.tileW, h: L.RIVER.tileH }));
+    const g = L.RIVER_GRIDS[position];
+    const river = L.riverPositions(position, 14).map((p) => ({ x: p.x, y: p.y, w: g.w, h: g.h }));
     const rack = Array.from({ length: 18 }, (_, t) => L.rackSlot(position, Math.min(t, 17)));
     for (let i = 0; i < 8; i++) {
       const f = L.opponentFlowerRect(position, i);
       for (const r of river) assert.ok(!overlap(f, r), `位置 ${position} 第 ${i} 張花與牌河重疊`);
       for (const r of rack) assert.ok(!overlap(f, r), `位置 ${position} 第 ${i} 張花與牌架重疊`);
+    }
+  }
+});
+
+/** 牌牆每一墩（滿牆）的範圍 */
+function fullWall(/** @type {number} */ position) {
+  return Array.from({ length: L.WALL.stacks }, (_, j) => L.wallStackShape(position, j, 2).bounds);
+}
+
+test('牌牆：上下兩面照參考畫面的位置，墩序從牆主人的右手端數起', () => {
+  const top = L.wallStackShape(L.POSITION.TOP, 0, 2).bounds;
+  assert.equal(top.x, 326);
+  assert.equal(top.y + top.h, 246);
+  assert.equal(L.wallStackShape(L.POSITION.TOP, 17, 2).bounds.x, 326 + 17 * 14.9);
+  const bottom = L.wallStackShape(L.POSITION.BOTTOM, 0, 2).bounds;
+  assert.equal(bottom.x, 910);
+  assert.equal(bottom.y + bottom.h, 514);
+  assert.equal(L.wallStackShape(L.POSITION.BOTTOM, 17, 2).bounds.x, 570);
+  // 只剩一張的墩比兩張的矮一張的厚度，底部不變
+  const single = L.wallStackShape(L.POSITION.BOTTOM, 9, 1).bounds;
+  assert.equal(single.y + single.h, 514);
+  assert.equal(single.h, bottom.h - L.WALL.bottom.tile);
+  // 左牆 j = 0 在近端（下方）、右牆 j = 0 在遠端（上方）：風車式排法
+  assert.ok(L.wallStackShape(L.POSITION.LEFT, 0, 2).bounds.y > L.wallStackShape(L.POSITION.LEFT, 17, 2).bounds.y);
+  assert.ok(L.wallStackShape(L.POSITION.RIGHT, 0, 2).bounds.y < L.wallStackShape(L.POSITION.RIGHT, 17, 2).bounds.y);
+});
+
+test('牌牆不碰到牌河（兩排滿）與四家的花', () => {
+  /** @param {{x:number,y:number,w:number,h:number}} a @param {{x:number,y:number,w:number,h:number}} b */
+  const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const walls = [0, 1, 2, 3].flatMap((position) => fullWall(position).map((b) => ({ position, b })));
+  for (let position = 0; position < 4; position++) {
+    const g = L.RIVER_GRIDS[position];
+    const river = L.riverPositions(position, 2 * g.cols, 0).map((p) => ({ x: p.x, y: p.y, w: g.w, h: g.h }));
+    for (const r of river) for (const w of walls) assert.ok(!overlap(r, w.b), `位置 ${position} 的牌河碰到位置 ${w.position} 的牌牆`);
+  }
+  for (let i = 0; i < 8; i++) {
+    for (const w of walls) {
+      assert.ok(!overlap(L.bottomFlowerRect(i, 8), w.b) || w.position === L.POSITION.BOTTOM, `下方第 ${i} 張花碰到牌牆`);
+    }
+    for (const position of [L.POSITION.RIGHT, L.POSITION.LEFT]) {
+      const f = L.opponentFlowerRect(position, i);
+      for (const w of walls) assert.ok(!overlap(f, w.b), `位置 ${position} 第 ${i} 張花碰到位置 ${w.position} 的牌牆 ${JSON.stringify(f)} ${JSON.stringify(w.b)}`);
+    }
+  }
+});
+
+test('對話框都在畫面內，尾巴指向說話的那家', () => {
+  for (let position = 0; position < 4; position++) {
+    for (const w of [60, 124, 240]) {
+      const r = L.chatBubbleRect(position, w);
+      assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= L.WIDTH && r.y + r.h <= L.HEIGHT, `位置 ${position} 寬 ${w}`);
+      const inside = r.tail.x >= r.x && r.tail.x <= r.x + r.w && r.tail.y >= r.y && r.tail.y <= r.y + r.h;
+      assert.ok(!inside, `位置 ${position} 尾巴尖端在框身外`);
     }
   }
 });
