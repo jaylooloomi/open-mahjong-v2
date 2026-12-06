@@ -104,6 +104,14 @@
       <label class="check" title="畫布固定 1150×720，不隨視窗縮放"><input type="checkbox" id="one-to-one"> 1:1</label>
     </div>
 
+    <div class="group" role="group" aria-label="聲音" title="音樂與音效都是本沙盒自己合成的；報牌用瀏覽器內建的中文語音。第一次點畫面或按鍵之後才會出聲">
+      <span class="label">聲音</span>
+      <label class="check"><input type="checkbox" id="sound-music" checked> 音樂</label>
+      <label class="check"><input type="checkbox" id="sound-sfx" checked> 音效</label>
+      <label class="check"><input type="checkbox" id="sound-voice" checked> 語音</label>
+      <input type="range" id="sound-volume" min="0" max="100" value="70" aria-label="音量">
+    </div>
+
     <div class="group">
       <span class="label">種子</span>
       <input type="text" id="seed" spellcheck="false" aria-label="種子">
@@ -399,6 +407,1965 @@ function createBot(kind, options = {}) {
 }
 
 });
+// ── src/audio/cues.js
+define("src/audio/cues.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "AUDIO_TIMING": { enumerable: true, get: () => AUDIO_TIMING },
+  "LIVE_MUSIC_LEAD": { enumerable: true, get: () => LIVE_MUSIC_LEAD },
+  "handMusicForm": { enumerable: true, get: () => handMusicForm },
+  "spokenTile": { enumerable: true, get: () => spokenTile },
+  "CALL_WORDS": { enumerable: true, get: () => CALL_WORDS },
+  "panOf": { enumerable: true, get: () => panOf },
+  "eventCues": { enumerable: true, get: () => eventCues },
+  "promptAlert": { enumerable: true, get: () => promptAlert },
+  "LiveCues": { enumerable: true, get: () => LiveCues },
+  "replayCues": { enumerable: true, get: () => replayCues },
+  "replayMusic": { enumerable: true, get: () => replayMusic },
+  "cuesBetween": { enumerable: true, get: () => cuesBetween },
+});
+// @ts-check
+/**
+ * 什麼時候響什麼聲音（純資料，Node 可以測）：
+ *   eventCues(events)  牌局事件 → 相對於這一格畫面的聲音（一般牌局與重播共用）
+ *   LiveCues           一般牌局：事件加上介面變化（提示列出現、結算面板出現）
+ *   replayCues(model)  劇本重播整局的聲音時間表（影片秒數）：開場、出牌、提示列、貼圖、自摸之後各段
+ *
+ * 時間點量自參考影片第一局的音軌（docs/video-hand1.md 的「聲音」）；聲音本身是自己合成的（audio/sfx.js），
+ * 報牌與喊聲用瀏覽器內建的語音合成念（audio/engine.js）。
+ */
+const { kindOf, NAMES } = __require("src/core/tiles.js");
+const { INTRO_TIMING, REPLAY_TIMING } = __require("src/runtime/replay.js");
+const { fullSecondsOf } = __require("src/audio/music.js");
+const { INTRO } = __require("src/view/intro-scenes.js");
+
+/** @typedef {import('../core/contracts.js').GameEvent} GameEvent */
+/** @typedef {import('../core/contracts.js').Frame} Frame */
+/** @typedef {import('../core/contracts.js').UiState} UiState */
+/** @typedef {import('./sfx.js').SoundName} SoundName */
+
+/**
+ * @typedef {Object} Cue
+ * @property {number} at            秒：eventCues／LiveCues 是相對於這一格畫面，replayCues 是影片秒數
+ * @property {SoundName} [sound]    音效
+ * @property {string} [voice]       要念的字
+ * @property {number} [seat]        哪一家（語音的聲線）
+ * @property {number} [pan]         聲像：−1 左 … 1 右
+ * @property {number} [gain]
+ */
+
+const AUDIO_TIMING = Object.freeze({
+  /** 報牌：出牌後 0.45 秒開口（語音合成約再晚 0.1–0.2 秒出聲，合起來接近影片量到的中位數 0.61 秒） */
+  voiceDelay: 0.45,
+  /** 吃碰槓的喊聲：金字出現後 0.2 秒（影片碰 44.8→45.0、61.7→62.0，槓 30.7→31.1） */
+  callDelay: 0.2,
+  /**
+   * 你摸牌後的「叮」：影片六次摸牌（26.5、35.2、58.6、68.3、78.8、96.6）後 +0.28–0.36 秒響起、平均 0.32 秒。
+   * 輪到你、出現要不要聽或胡的提示列時，提示鈴跟「叮」同時響（影片 45.11、58.95、96.95）。
+   */
+  dingDelay: 0.32,
+  /** 別人打牌後你可以吃碰胡：牌落桌後 0.29 秒響提示鈴（影片 43.5 → 43.83、95.2 → 95.45） */
+  alertDelay: 0.29,
+  /** 一般牌局的飛牌約 0.18 秒（先快後慢），牌落桌時才喀一聲 */
+  liveLanding: 0.15,
+  /** 自摸：大字出現後 0.05 秒喊「自摸」（語音合成再晚約 0.15 秒出聲，對上影片 98.2 秒開口） */
+  winVoice: 0.05,
+  /** 過場橫幅出現後 0.25 秒放鞭炮與掌聲（影片 100.2 起橫幅，100.45 起一片連續的歡呼噪音到 104.6） */
+  fanfareLead: 0.25,
+  /** 結算面板出現後 0.3 秒輸家的幣飛向贏家（影片 103.0–103.5），錢幣聲壓在掌聲底下 */
+  coinsLead: 0.3,
+  /** 最後一輪配牌落下後 0.2 秒，配樂從頭以完整編制開始（影片 19.97 → 20.17、第二局 118.3） */
+  musicAfterDeal: 0.2,
+});
+
+/** 一般牌局開局：兩下配牌聲、理牌聲的時間（相對 handStart 那一格） */
+const LIVE_OPENING = Object.freeze({ deals: Object.freeze([0, 0.22]), sortAt: 0.5 });
+
+/** 一般牌局開新的一局：配樂從第 −LIVE_MUSIC_LEAD 秒開始播（循環尾段），最後一輪配牌後 0.2 秒剛好接到第 0 秒 */
+const LIVE_MUSIC_LEAD = LIVE_OPENING.deals[LIVE_OPENING.deals.length - 1] + AUDIO_TIMING.musicAfterDeal;
+
+/**
+ * 一局的配樂段落：配樂位置 [fullFrom, fullTo) 是完整編制，其他時候只放旋律層。
+ * @typedef {{fullFrom: number, fullTo: number}} MusicForm
+ */
+
+/** 新的一局的配樂段落（配樂從頭開始的那一刻起 114 拍完整編制） @returns {MusicForm} */
+function handMusicForm() {
+  return { fullFrom: 0, fullTo: fullSecondsOf() };
+}
+
+/**
+ * 劇本重播的配樂安排：start = 配樂第 0 秒對到影片第幾秒，其餘同 MusicForm。
+ * @typedef {MusicForm & {start: number}} MusicPlan
+ */
+
+/** 字牌報牌的說法 */
+const SPOKEN = /** @type {Record<string, string>} */ ({ 東: '東風', 南: '南風', 西: '西風', 北: '北風', 中: '紅中', 發: '發財', 白: '白板' });
+
+/** 報牌：五萬、三筒、東風、紅中…… @param {number} tile 牌 id */
+function spokenTile(tile) {
+  const name = NAMES[kindOf(tile)];
+  return SPOKEN[name] ?? name;
+}
+
+/** 喊聲 */
+const CALL_WORDS = Object.freeze({
+  pong: '碰', chow: '吃', kong: '槓', concealedKong: '槓', addedKong: '槓', robKong: '搶槓',
+  ready: '聽', tsumo: '自摸', ron: '胡', flower: '補花', exhaustiveDraw: '流局',
+});
+
+/** 聲像：右邊那家偏右、左邊那家偏左 @param {number} seat @param {number} viewer */
+function panOf(seat, viewer) {
+  if (seat < 0 || viewer < 0) return 0;
+  return [0, 0.5, 0.08, -0.5][(seat - viewer + 4) % 4];
+}
+
+/**
+ * 牌局事件 → 聲音（at 是相對於這一格畫面的秒數）。
+ * @param {GameEvent[]} events
+ * @param {{viewer?: number, landing?: number, win?: boolean}} [options]
+ *   landing：出牌的喀聲晚多少（一般牌局等飛牌落桌）；win：要不要處理胡牌（重播另外照自摸動畫排）
+ * @returns {Cue[]}
+ */
+function eventCues(events, { viewer = 0, landing = 0, win = true } = {}) {
+  /** @type {Cue[]} */
+  const cues = [];
+  const T = AUDIO_TIMING;
+  const opening = events.some((e) => e.type === 'handStart');
+  let flowers = 0;
+  if (opening) {
+    for (const at of LIVE_OPENING.deals) cues.push({ at, sound: 'deal' });
+    cues.push({ at: LIVE_OPENING.sortAt, sound: 'sort' });
+  }
+  for (const e of events) {
+    const seat = e.seat ?? -1;
+    const pan = panOf(seat, viewer);
+    const data = /** @type {Record<string, any>} */ (e.data ?? {});
+    switch (e.type) {
+      case 'discard':
+        cues.push({ at: landing, sound: 'discard', seat, pan });
+        if (data.ready) {
+          cues.push({ at: landing, sound: 'ready', seat, pan }, { at: landing + T.callDelay, voice: CALL_WORDS.ready, seat, pan });
+          cues.push({ at: landing + T.voiceDelay + 0.35, voice: spokenTile(/** @type {number} */ (e.tile)), seat, pan });
+        } else {
+          cues.push({ at: landing + T.voiceDelay, voice: spokenTile(/** @type {number} */ (e.tile)), seat, pan });
+        }
+        break;
+      case 'draw':
+        if (seat === viewer && !opening && !data.opening) cues.push({ at: 0, sound: 'draw', seat, pan }, { at: T.dingDelay, sound: 'ding', seat, pan });
+        break;
+      case 'flower': {
+        // 一次補好幾張花：每張隔 0.15 秒放一下，只喊一聲「補花」
+        if (opening) break;
+        const k = flowers++;
+        cues.push({ at: k * 0.15, sound: 'place', seat, pan });
+        if (k === 0) cues.push({ at: T.callDelay, voice: CALL_WORDS.flower, seat, pan });
+        break;
+      }
+      case 'pong':
+      case 'chow':
+      case 'robKong':
+        cues.push({ at: 0, sound: 'callout', seat, pan }, { at: T.callDelay, voice: CALL_WORDS[e.type], seat, pan });
+        break;
+      case 'kong':
+      case 'concealedKong':
+      case 'addedKong':
+        cues.push({ at: 0, sound: 'kong', seat, pan }, { at: T.callDelay, voice: CALL_WORDS[e.type], seat, pan });
+        break;
+      case 'win':
+        if (win) {
+          cues.push({ at: 0, sound: 'tsumo', seat, pan }, { at: T.winVoice, voice: data.winType === 'tsumo' ? CALL_WORDS.tsumo : CALL_WORDS.ron, seat, pan });
+        }
+        break;
+      case 'exhaustiveDraw':
+        cues.push({ at: 0, sound: 'drawGame' }, { at: T.callDelay, voice: CALL_WORDS.exhaustiveDraw });
+        break;
+      default:
+        break;
+    }
+  }
+  return cues;
+}
+
+/**
+ * 提示列這一刻要不要響鈴：新出現的提示列可以吃碰槓胡，或可以宣告聽牌
+ * （補聽、補槓的小提示列不響；影片 68.3、78.8 沒有鈴聲）。
+ * changed：這一格牌局有新事件（例如你碰了之後馬上換成要不要聽的提示列，中間沒有收起來）。
+ * @param {UiState|null} prev @param {UiState} ui @param {boolean} [changed]
+ */
+function promptAlert(prev, ui, changed = false) {
+  if (ui.promptMode !== 'main' || (prev?.promptMode === 'main' && !changed)) return false;
+  if (ui.readyStyle === 'lateReady') return false;
+  const b = ui.buttons;
+  return Boolean(b && (b.win || b.pong || b.chow || b.kong || b.ready));
+}
+
+/** 一般牌局：每一格畫面（與這一格的事件）要響的聲音，at 是相對秒數 */
+class LiveCues {
+  constructor() {
+    /** @type {UiState|null} */
+    this.prev = null;
+  }
+
+  /** @param {Frame} frame @param {GameEvent[]} events @returns {Cue[]} */
+  next(frame, events) {
+    const viewer = frame.observation?.viewer ?? 0;
+    const ui = frame.ui;
+    const cues = eventCues(events, { viewer, landing: AUDIO_TIMING.liveLanding });
+    if (promptAlert(this.prev, ui, events.length > 0)) {
+      const turn = frame.observation?.request?.kind === 'turn';
+      cues.push({ at: turn ? AUDIO_TIMING.dingDelay : AUDIO_TIMING.alertDelay, sound: 'alert' });
+    }
+    if (ui.settlement && !this.prev?.settlement) cues.push({ at: 0.1, sound: 'coins' });
+    this.prev = ui;
+    return cues;
+  }
+
+  reset() {
+    this.prev = null;
+  }
+}
+
+/** 開場各段在畫面上的位置 → 聲像 */
+const POSITION_PAN = /** @type {Record<string, number>} */ ({ bottom: 0, right: 0.5, top: 0.08, left: -0.5 });
+
+/**
+ * 劇本重播整局的聲音時間表（影片秒數，依時間排序）。
+ * @param {import('../runtime/replay.js').ReplayModel} model
+ * @returns {Cue[]}
+ */
+function replayCues(model) {
+  const script = /** @type {Record<string, any>} */ (model.script);
+  const viewer = model.viewer;
+  const deal = script.dealAt;
+  /** @type {Cue[]} */
+  const cues = [];
+  const add = (/** @type {number} */ base, /** @type {Cue[]} */ list) => {
+    for (const c of list) cues.push({ ...c, at: base + c.at });
+  };
+
+  // 開場：抓位（骰子、擺風牌、風牌飛向各家、換座位、牌牆長出來）、四輪配牌、補花理牌
+  if (script.seatDraw) {
+    cues.push({ at: deal + INTRO.diceFall, sound: 'dice' });
+    for (const w of INTRO.winds) {
+      cues.push({ at: deal + w.at, sound: 'place', pan: POSITION_PAN[w.key] });
+      cues.push({ at: deal + w.fly, sound: 'swish', pan: POSITION_PAN[w.key] });
+    }
+    cues.push({ at: deal + INTRO.swapAt, sound: 'whoosh' });
+    cues.push({ at: deal + INTRO.wallAt, sound: 'wall' });
+  }
+  for (const at of INTRO_TIMING.dealRounds) cues.push({ at: deal + at, sound: 'deal' });
+  cues.push({ at: deal + INTRO_TIMING.sortAt, sound: 'sort' });
+
+  // 牌局：每一批事件（第一批是配牌，開場已經處理）
+  model.snapshots.forEach((snap, i) => {
+    if (i === 0) return;
+    add(snap.at, eventCues(snap.events, { viewer, win: false }));
+  });
+
+  // 提示列出現的鈴聲：吃碰胡在提示列出現後 0.12 秒，你的回合（摸牌後）跟「叮」同時
+  /** @type {UiState|null} */
+  let prevUi = null;
+  model.snapshots.forEach((snap, i) => {
+    if (i === 0) return;
+    const ui = model.frameAt(snap.at + 1e-3).ui;
+    if (promptAlert(prevUi, ui, snap.events.length > 0)) {
+      const turn = snap.obs.request?.kind === 'turn';
+      cues.push({ at: snap.at + (turn ? AUDIO_TIMING.dingDelay : AUDIO_TIMING.alertDelay), sound: 'alert' });
+    }
+    prevUi = ui;
+  });
+
+  // 貼圖
+  for (const [start, , seat] of /** @type {Array<[number, number, number]>} */ (script.stickers ?? [])) {
+    cues.push({ at: start, sound: 'sticker', seat, pan: panOf(seat, viewer) });
+  }
+
+  // 胡牌之後：按下的瞬間、大字（刷聲＋定格重擊）與喊聲、過場鞭炮與掌聲、結算錢幣
+  // （影片推倒整排 99.6、全開看牌 105.3 都沒有明顯的音效，這裡也不放）
+  if (model.winAt != null) {
+    const T = REPLAY_TIMING;
+    const w = model.winAt;
+    const winEvent = model.snapshots.flatMap((s) => s.events).find((e) => e.type === 'win');
+    const data = /** @type {Record<string, any>} */ (winEvent?.data ?? {});
+    const seat = winEvent?.seat ?? viewer;
+    const pan = panOf(seat, viewer);
+    const text = w + T.winGrab;
+    const cutIn = text + T.winText + T.winPush;
+    const settlement = cutIn + T.winCutIn;
+    cues.push({ at: w, sound: 'tap', seat, pan });
+    cues.push({ at: text, sound: 'tsumo', seat, pan });
+    cues.push({ at: text + AUDIO_TIMING.winVoice, voice: data.winType === 'tsumo' ? CALL_WORDS.tsumo : CALL_WORDS.ron, seat, pan });
+    cues.push({ at: cutIn + AUDIO_TIMING.fanfareLead, sound: 'fanfare' });
+    cues.push({ at: settlement + AUDIO_TIMING.coinsLead, sound: 'coins', gain: 0.6 });
+  }
+
+  return cues.filter((c) => c.at >= model.start && c.at <= model.end).sort((a, b) => a.at - b.at);
+}
+
+/**
+ * 劇本重播的配樂安排：最後一輪配牌落下後 0.2 秒配樂從頭開始（影片 20.17 秒），完整編制 114 拍後退成輕柔段
+ * （影片 74.45 秒）；開場動畫時配樂位置是負的，播的是循環尾段的旋律層（含刮奏），正好接進第 0 秒。
+ * @param {import('../runtime/replay.js').ReplayModel} model
+ * @returns {MusicPlan}
+ */
+function replayMusic(model) {
+  const script = /** @type {Record<string, any>} */ (model.script);
+  const lastDeal = Math.max(...INTRO_TIMING.dealRounds);
+  return { start: script.dealAt + lastDeal + AUDIO_TIMING.musicAfterDeal, ...handMusicForm() };
+}
+
+/**
+ * 時間表裡 from < at ≤ to 的聲音（cues 已依時間排序）。
+ * @param {Cue[]} cues @param {number} from @param {number} to
+ */
+function cuesBetween(cues, from, to) {
+  let lo = 0;
+  let hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].at <= from) lo = mid + 1;
+    else hi = mid;
+  }
+  const out = [];
+  for (let i = lo; i < cues.length && cues[i].at <= to; i++) out.push(cues[i]);
+  return out;
+}
+
+});
+// ── src/audio/director.js
+define("src/audio/director.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "ReplaySound": { enumerable: true, get: () => ReplaySound },
+  "LiveSound": { enumerable: true, get: () => LiveSound },
+});
+// @ts-check
+/**
+ * 把聲音時間表接到播放器上：
+ *   ReplaySound  劇本重播：照影片秒數放音效與語音（跳時間不補放跳過的），配樂位置與段落跟著影片秒數走，
+ *                倍速不是 1× 時配樂先停（避免音高跟著變）。重播每 33 ms 更新一次，所以每次先排好接下來
+ *                0.1 秒內的聲音、帶上精確的延遲交給 WebAudio，出聲時間不受更新間隔影響。
+ *   LiveSound    一般牌局：每一格畫面的事件與介面變化 → 音效、語音；配樂一直循環，每局配完牌後從頭開始
+ *                （完整編制 114 拍後退成輕柔段，照影片）
+ * 只呼叫輸出端的 play／speak／startMusic／stopMusic／silence，所以 Node 測試可以換成假的輸出端。
+ */
+const { LIVE_MUSIC_LEAD, LiveCues, cuesBetween, handMusicForm } = __require("src/audio/cues.js");
+
+/** @typedef {import('./cues.js').Cue} Cue */
+/** @typedef {import('../core/contracts.js').Frame} Frame */
+/** @typedef {import('../core/contracts.js').GameEvent} GameEvent */
+
+/**
+ * @typedef {Object} SoundOutput
+ * @property {(name: string, options?: {delay?: number, pan?: number, gain?: number}) => void} play
+ * @property {(text: string, options?: {seat?: number, delay?: number}) => void} speak
+ * @property {(offset?: number, form?: {fullFrom?: number, fullTo?: number}) => void} startMusic
+ * @property {() => void} stopMusic
+ * @property {() => void} silence
+ */
+
+/** 播放中兩次更新之間超過這麼多（影片）秒，視為跳時間，不補放中間的聲音 */
+const MAX_STEP = 0.5;
+
+/** 每次更新先排好接下來多少秒（牆鐘）的聲音 */
+const LOOKAHEAD = 0.1;
+
+class ReplaySound {
+  /**
+   * @param {{output: SoundOutput, cues: Cue[], music: import('./cues.js').MusicPlan}} deps
+   *   music：配樂第 0 秒對到影片第幾秒、哪一段是完整編制（cues.js 的 replayMusic）
+   */
+  constructor({ output, cues, music }) {
+    this.output = output;
+    this.cues = cues;
+    this.music = music;
+    /** @type {number|null} 上一次更新的影片秒數 */
+    this.last = null;
+    /** 已經排到影片第幾秒的聲音 */
+    this.scheduled = -Infinity;
+    this.playing = false;
+    this.musicOn = false;
+    /** @type {Array<{time: number, at: number, delay: number, sound?: string, voice?: string}>} 最近排出去的聲音（time = 排的那一刻的影片秒數，delay = 幾秒後出聲） */
+    this.fired = [];
+  }
+
+  /**
+   * 重播狀態改變時呼叫（播放中約每 33 ms 一次，暫停、跳時間、改倍速時各一次）。
+   * @param {{time: number, playing: boolean, rate: number}} state
+   */
+  update({ time, playing, rate }) {
+    if (!playing) {
+      if (this.playing) {
+        this.output.silence();
+        if (this.musicOn) this.output.stopMusic();
+        this.musicOn = false;
+      }
+      this.playing = false;
+      this.last = time;
+      this.scheduled = -Infinity;
+      return;
+    }
+    const jumped = !this.playing || this.last == null || time < this.last || time - this.last > MAX_STEP * Math.max(1, rate);
+    if (jumped && this.playing) this.output.silence();
+    // 跳時間後不補放跳過的；之後每次只排還沒排過的
+    const from = jumped ? time : Math.max(/** @type {number} */ (this.last), this.scheduled);
+    const until = time + LOOKAHEAD * rate;
+    for (const cue of cuesBetween(this.cues, from, until)) this.fire(cue, time, rate);
+    this.scheduled = until;
+    const normal = Math.abs(rate - 1) < 1e-9;
+    if (normal && (!this.musicOn || (jumped && this.playing))) {
+      this.output.startMusic(time - this.music.start, { fullFrom: this.music.fullFrom, fullTo: this.music.fullTo });
+      this.musicOn = true;
+    } else if (!normal && this.musicOn) {
+      this.output.stopMusic();
+      this.musicOn = false;
+    }
+    this.playing = true;
+    this.last = time;
+  }
+
+  /** @private @param {Cue} cue @param {number} time @param {number} rate */
+  fire(cue, time, rate) {
+    const delay = Math.max(0, (cue.at - time) / rate);
+    if (cue.sound) this.output.play(cue.sound, { delay, pan: cue.pan ?? 0, gain: cue.gain ?? 1 });
+    if (cue.voice) this.output.speak(cue.voice, { seat: cue.seat ?? 0, delay });
+    this.fired.push({ time, at: cue.at, delay, ...(cue.sound ? { sound: cue.sound } : {}), ...(cue.voice ? { voice: cue.voice } : {}) });
+    if (this.fired.length > 400) this.fired.splice(0, this.fired.length - 400);
+  }
+
+  dispose() {
+    if (this.musicOn) this.output.stopMusic();
+    this.output.silence();
+    this.musicOn = false;
+    this.playing = false;
+  }
+}
+
+class LiveSound {
+  /** @param {{output: SoundOutput, speed?: () => number}} deps speed：目前牌局倍速（太快時不念語音） */
+  constructor({ output, speed = () => 1 }) {
+    this.output = output;
+    this.speed = speed;
+    this.cues = new LiveCues();
+    this.active = true;
+    this.musicOn = false;
+  }
+
+  /** 一般牌局的畫布每畫一格就呼叫 @param {Frame} frame @param {GameEvent[]} events */
+  present(frame, events) {
+    if (!this.active) return;
+    if (frame.ui?.mode === 'headless') {
+      this.stop();
+      return;
+    }
+    const voices = this.speed() <= 2;
+    for (const cue of this.cues.next(frame, events)) {
+      if (cue.sound) this.output.play(cue.sound, { delay: cue.at, pan: cue.pan ?? 0, gain: cue.gain ?? 1 });
+      if (cue.voice && voices) this.output.speak(cue.voice, { seat: cue.seat ?? 0, delay: cue.at });
+    }
+    if (events.some((e) => e.type === 'handStart')) {
+      // 新的一局：配樂從循環尾段起播，最後一輪配牌後接到第 0 秒、完整編制（影片每局都這樣）
+      this.output.startMusic(-LIVE_MUSIC_LEAD, handMusicForm());
+      this.musicOn = true;
+    } else if (!this.musicOn) {
+      // 從一局中間開始（例如看完重播回來）：只放旋律層，等下一局再從頭
+      this.output.startMusic(0, { fullFrom: Infinity });
+      this.musicOn = true;
+    }
+  }
+
+  /** 進入重播或無畫面模式：停掉一般牌局的聲音 */
+  suspend() {
+    this.active = false;
+    this.stop();
+    this.cues.reset();
+  }
+
+  /** 回到一般牌局（下一格畫面起有聲音） */
+  resume() {
+    this.active = true;
+  }
+
+  stop() {
+    if (this.musicOn) this.output.stopMusic();
+    this.musicOn = false;
+    this.output.silence();
+  }
+}
+
+});
+// ── src/audio/dsp.js
+define("src/audio/dsp.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "SAMPLE_RATE": { enumerable: true, get: () => SAMPLE_RATE },
+  "buffer": { enumerable: true, get: () => buffer },
+  "mixInto": { enumerable: true, get: () => mixInto },
+  "noise": { enumerable: true, get: () => noise },
+  "envelope": { enumerable: true, get: () => envelope },
+  "osc": { enumerable: true, get: () => osc },
+  "mode": { enumerable: true, get: () => mode },
+  "biquad": { enumerable: true, get: () => biquad },
+  "lowpass1": { enumerable: true, get: () => lowpass1 },
+  "pluck": { enumerable: true, get: () => pluck },
+  "fmBell": { enumerable: true, get: () => fmBell },
+  "panned": { enumerable: true, get: () => panned },
+  "reverb": { enumerable: true, get: () => reverb },
+  "limit": { enumerable: true, get: () => limit },
+  "peakOf": { enumerable: true, get: () => peakOf },
+  "rmsOf": { enumerable: true, get: () => rmsOf },
+  "normalize": { enumerable: true, get: () => normalize },
+  "encodeWav": { enumerable: true, get: () => encodeWav },
+  "hz": { enumerable: true, get: () => hz },
+});
+// @ts-check
+/**
+ * 聲音合成的小工具（純 JS，不碰 WebAudio）：振盪器、包絡、濾波、撥弦、鈴聲、殘響、聲像、WAV 編碼。
+ *
+ * 每個函式都產生或改寫 Float32Array，所以 Node 測試與瀏覽器算出一模一樣的取樣；
+ * 瀏覽器只把算好的取樣交給 AudioBuffer 播放（見 audio/engine.js）。音效與配樂全部由這裡的函式現算，
+ * 不載入任何錄音檔。
+ */
+const { Rng } = __require("src/core/rng.js");
+
+/** 合成用的取樣率（播放時由瀏覽器轉成聲卡的取樣率） */
+const SAMPLE_RATE = 32000;
+const TAU = Math.PI * 2;
+
+/** 長度 seconds 秒的空白單聲道 @param {number} seconds @param {number} [sr] */
+function buffer(seconds, sr = SAMPLE_RATE) {
+  return new Float32Array(Math.max(1, Math.round(seconds * sr)));
+}
+
+/**
+ * 把 src 疊進 dst（從第 at 秒起，乘上 gain）；超出 dst 的部分丟掉。
+ * @param {Float32Array} dst @param {Float32Array} src @param {number} [at] @param {number} [gain] @param {number} [sr]
+ */
+function mixInto(dst, src, at = 0, gain = 1, sr = SAMPLE_RATE) {
+  const off = Math.round(at * sr);
+  const start = Math.max(0, -off);
+  const end = Math.min(src.length, dst.length - off);
+  for (let i = start; i < end; i++) dst[i + off] += src[i] * gain;
+  return dst;
+}
+
+/** 可重現的白噪音（-1..1） @param {number} seconds @param {string} seed @param {number} [sr] */
+function noise(seconds, seed, sr = SAMPLE_RATE) {
+  const rng = new Rng(seed);
+  const out = buffer(seconds, sr);
+  for (let i = 0; i < out.length; i++) out[i] = rng.next() * 2 - 1;
+  return out;
+}
+
+/**
+ * 原地乘上包絡：attack 秒線性上升 → hold 秒 → 以時間常數 decay 指數衰減到 sustain → 最後 release 秒淡到 0。
+ * decay = Infinity 表示不衰減。
+ * @param {Float32Array} buf
+ * @param {{attack?: number, hold?: number, decay?: number, sustain?: number, release?: number}} [shape]
+ * @param {number} [sr]
+ */
+function envelope(buf, { attack = 0.002, hold = 0, decay = Infinity, sustain = 0, release = 0.01 } = {}, sr = SAMPLE_RATE) {
+  const a = Math.max(1, Math.round(attack * sr));
+  const h = Math.round(hold * sr);
+  const r = Math.min(buf.length, Math.max(1, Math.round(release * sr)));
+  const k = Number.isFinite(decay) ? Math.exp(-1 / (decay * sr)) : 1;
+  let level = 1;
+  for (let i = 0; i < buf.length; i++) {
+    let g;
+    if (i < a) g = i / a;
+    else if (i < a + h) g = 1;
+    else {
+      level = sustain + (level - sustain) * k;
+      g = level;
+    }
+    const left = buf.length - i;
+    if (left < r) g *= left / r;
+    buf[i] *= g;
+  }
+  return buf;
+}
+
+/**
+ * 振盪器。freq 可以是常數或 (秒) => Hz（滑音）；square、saw 用 polyBLEP 去掉鋸齒雜音。
+ * @param {number} seconds
+ * @param {number|((t: number) => number)} freq
+ * @param {{type?: 'sine'|'triangle'|'square'|'saw', phase?: number}} [options]
+ * @param {number} [sr]
+ */
+function osc(seconds, freq, { type = 'sine', phase = 0 } = {}, sr = SAMPLE_RATE) {
+  const out = buffer(seconds, sr);
+  const f = typeof freq === 'function' ? freq : () => freq;
+  let p = phase - Math.floor(phase);
+  for (let i = 0; i < out.length; i++) {
+    const dt = Math.min(0.49, f(i / sr) / sr);
+    let v;
+    if (type === 'sine') v = Math.sin(TAU * p);
+    else if (type === 'triangle') v = 1 - 4 * Math.abs(p - 0.5);
+    else if (type === 'saw') v = 2 * p - 1 - polyBlep(p, dt);
+    else v = (p < 0.5 ? 1 : -1) + polyBlep(p, dt) - polyBlep((p + 0.5) % 1, dt);
+    out[i] = v;
+    p += dt;
+    if (p >= 1) p -= 1;
+  }
+  return out;
+}
+
+/** @param {number} p 相位 0..1 @param {number} dt 每取樣相位增量 */
+function polyBlep(p, dt) {
+  if (p < dt) {
+    const x = p / dt;
+    return x + x - x * x - 1;
+  }
+  if (p > 1 - dt) {
+    const x = (p - 1) / dt;
+    return x * x + x + x + 1;
+  }
+  return 0;
+}
+
+/**
+ * 衰減的正弦（打擊樂器的一個振動模態）：amp·e^(−t/tau)·sin(2πft)。
+ * @param {number} seconds @param {number} freq @param {number} tau @param {number} [amp] @param {number} [sr]
+ */
+function mode(seconds, freq, tau, amp = 1, sr = SAMPLE_RATE) {
+  const out = buffer(seconds, sr);
+  const w = (TAU * freq) / sr;
+  const k = Math.exp(-1 / (tau * sr));
+  let g = amp;
+  // 遞迴正弦：s[n] = 2cos(w)s[n−1] − s[n−2]，比每點算 sin 快
+  const c = 2 * Math.cos(w);
+  let s1 = Math.sin(-w);
+  let s2 = Math.sin(-2 * w);
+  for (let i = 0; i < out.length; i++) {
+    const s = c * s1 - s2;
+    s2 = s1;
+    s1 = s;
+    out[i] = s * g;
+    g *= k;
+  }
+  return out;
+}
+
+/**
+ * RBJ 雙二階濾波（原地）。freq 可以是 (秒) => Hz（掃頻，每 32 個取樣重算係數）。
+ * @param {Float32Array} buf
+ * @param {{type: 'lowpass'|'highpass'|'bandpass'|'peaking', freq: number|((t: number) => number), q?: number, gain?: number}} options
+ * @param {number} [sr]
+ */
+function biquad(buf, { type, freq, q = Math.SQRT1_2, gain = 0 }, sr = SAMPLE_RATE) {
+  const f = typeof freq === 'function' ? freq : () => freq;
+  let b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+  const update = (/** @type {number} */ t) => {
+    const fc = Math.min(sr * 0.45, Math.max(10, f(t)));
+    const w0 = (TAU * fc) / sr;
+    const cw = Math.cos(w0);
+    const alpha = Math.sin(w0) / (2 * q);
+    const A = 10 ** (gain / 40);
+    let a0;
+    if (type === 'lowpass') [b0, b1, b2, a0] = [(1 - cw) / 2, 1 - cw, (1 - cw) / 2, 1 + alpha];
+    else if (type === 'highpass') [b0, b1, b2, a0] = [(1 + cw) / 2, -(1 + cw), (1 + cw) / 2, 1 + alpha];
+    else if (type === 'bandpass') [b0, b1, b2, a0] = [alpha, 0, -alpha, 1 + alpha];
+    else [b0, b1, b2, a0] = [1 + alpha * A, -2 * cw, 1 - alpha * A, 1 + alpha / A];
+    const a2raw = type === 'peaking' ? 1 - alpha / A : 1 - alpha;
+    b0 /= a0; b1 /= a0; b2 /= a0;
+    a1 = (-2 * cw) / a0;
+    a2 = a2raw / a0;
+  };
+  const sweeping = typeof freq === 'function';
+  update(0);
+  let z1 = 0;
+  let z2 = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (sweeping && (i & 31) === 0) update(i / sr);
+    const x = buf[i];
+    const y = b0 * x + z1;
+    z1 = b1 * x - a1 * y + z2;
+    z2 = b2 * x - a2 * y;
+    buf[i] = y;
+  }
+  return buf;
+}
+
+/** 一階低通（原地） @param {Float32Array} buf @param {number} cutoff @param {number} [sr] */
+function lowpass1(buf, cutoff, sr = SAMPLE_RATE) {
+  const a = 1 - Math.exp((-TAU * cutoff) / sr);
+  let y = 0;
+  for (let i = 0; i < buf.length; i++) {
+    y += a * (buf[i] - y);
+    buf[i] = y;
+  }
+  return buf;
+}
+
+/**
+ * Karplus–Strong 撥弦（加分數延遲全通濾波，音準準確到 1 音分以內）。
+ * sustain：大約多少秒衰減 60 dB；bright 0..1：撥弦雜音的亮度；position 0..0.5：撥弦位置（越小越亮、越像指甲）。
+ * @param {number} freq @param {number} seconds
+ * @param {{sustain?: number, bright?: number, position?: number, seed?: string, amp?: number}} [options]
+ * @param {number} [sr]
+ */
+function pluck(freq, seconds, { sustain = 1.5, bright = 0.6, position = 0.18, seed = 'pluck', amp = 1 } = {}, sr = SAMPLE_RATE) {
+  const out = buffer(seconds, sr);
+  const period = sr / freq;
+  // 迴圈延遲 = N（延遲線）+ 0.5（兩點平均）+ d（全通的分數延遲，取 0.1..1.1 之間）
+  const N = Math.max(2, Math.floor(period - 0.6));
+  const d = period - 0.5 - N;
+  const C = (1 - d) / (1 + d);
+  const g = 10 ** (-3 / (freq * Math.max(0.05, sustain)));
+  // 激發：一個週期的低通雜訊，減去撥弦位置延遲的自己（梳狀），模仿指甲撥在弦的某一點
+  const exc = noise(N / sr + 2 / sr, `${seed}/${freq.toFixed(2)}`, sr).subarray(0, N);
+  lowpass1(exc, 500 + bright * 9000, sr);
+  const pick = Math.max(1, Math.round(position * N));
+  const shaped = new Float32Array(N);
+  let mean = 0;
+  for (let i = 0; i < N; i++) {
+    shaped[i] = exc[i] - (i >= pick ? exc[i - pick] : 0);
+    mean += shaped[i];
+  }
+  mean /= N;
+  let peakAbs = 1e-9;
+  for (let i = 0; i < N; i++) {
+    shaped[i] -= mean;
+    peakAbs = Math.max(peakAbs, Math.abs(shaped[i]));
+  }
+  let avgPrev = 0;
+  let apPrev = 0;
+  for (let n = 0; n < out.length; n++) {
+    const y1 = n - N >= 0 ? out[n - N] : 0;
+    const y2 = n - N - 1 >= 0 ? out[n - N - 1] : 0;
+    const avg = 0.5 * (y1 + y2);
+    const ap = C * avg + avgPrev - C * apPrev;
+    avgPrev = avg;
+    apPrev = ap;
+    out[n] = (n < N ? shaped[n] / peakAbs : 0) + g * ap;
+  }
+  // 去掉直流、收尾淡出，避免喀聲
+  let dc = 0;
+  for (let i = 0; i < out.length; i++) {
+    dc += 0.002 * (out[i] - dc);
+    out[i] = (out[i] - dc) * amp;
+  }
+  return envelope(out, { attack: 0.0005, release: Math.min(0.05, seconds / 4) }, sr);
+}
+
+/**
+ * FM 鈴聲：sin(2πft + I(t)·sin(2π·ratio·f·t))，I 隨時間衰減，整體再指數衰減。
+ * @param {number} freq @param {number} seconds
+ * @param {{ratio?: number, index?: number, indexDecay?: number, decay?: number, attack?: number, amp?: number}} [options]
+ * @param {number} [sr]
+ */
+function fmBell(freq, seconds, { ratio = 3.5, index = 2, indexDecay = 0.2, decay = 0.6, attack = 0.002, amp = 1 } = {}, sr = SAMPLE_RATE) {
+  const out = buffer(seconds, sr);
+  const w = (TAU * freq) / sr;
+  const wm = w * ratio;
+  const kd = Math.exp(-1 / (decay * sr));
+  const ki = Math.exp(-1 / (indexDecay * sr));
+  const a = Math.max(1, Math.round(attack * sr));
+  let g = amp;
+  let I = index;
+  for (let i = 0; i < out.length; i++) {
+    out[i] = g * Math.sin(w * i + I * Math.sin(wm * i)) * (i < a ? i / a : 1);
+    g *= kd;
+    I *= ki;
+  }
+  return envelope(out, { attack: 0, release: Math.min(0.03, seconds / 4) }, sr);
+}
+
+/**
+ * 等功率聲像：pan −1 全左、0 中間、1 全右。
+ * @param {Float32Array} mono @param {number} pan @returns {[Float32Array, Float32Array]}
+ */
+function panned(mono, pan) {
+  const a = ((Math.max(-1, Math.min(1, pan)) + 1) * Math.PI) / 4;
+  const l = new Float32Array(mono.length);
+  const r = new Float32Array(mono.length);
+  const gl = Math.cos(a);
+  const gr = Math.sin(a);
+  for (let i = 0; i < mono.length; i++) {
+    l[i] = mono[i] * gl;
+    r[i] = mono[i] * gr;
+  }
+  return [l, r];
+}
+
+/**
+ * 簡易殘響（Freeverb 的結構：每聲道 6 個帶阻尼的梳狀 + 3 個全通），回傳加上殘響的新立體聲（長度加 tail 秒）。
+ * @param {Float32Array} left @param {Float32Array} right
+ * @param {{room?: number, damp?: number, wet?: number, dry?: number, tail?: number}} [options]
+ * @param {number} [sr]
+ * @returns {[Float32Array, Float32Array]}
+ */
+function reverb(left, right, { room = 0.8, damp = 0.35, wet = 0.25, dry = 1, tail = 1.5 } = {}, sr = SAMPLE_RATE) {
+  const n = Math.max(left.length, right.length) + Math.round(tail * sr);
+  const scale = sr / 44100;
+  const combs = [1116, 1188, 1277, 1356, 1422, 1557];
+  const alls = [556, 441, 341];
+  const feedback = 0.7 + 0.28 * room;
+  // 兩聲道的輸入混成一份（Freeverb 也是這樣），各聲道用略為不同長度的梳狀濾波拉開
+  const input = new Float32Array(n);
+  for (let t = 0; t < n; t++) input[t] = ((t < left.length ? left[t] : 0) + (t < right.length ? right[t] : 0)) * 0.015;
+  /** @param {number} spread */
+  const channel = (spread) => {
+    const out = new Float32Array(n);
+    // 逐個梳狀濾波跑完整段（內層迴圈只用區域變數，比逐取樣輪流快很多）
+    for (const len of combs) {
+      const b = new Float32Array(Math.round((len + spread) * scale));
+      let i = 0;
+      let s = 0;
+      for (let t = 0; t < n; t++) {
+        const y = b[i];
+        s = y * (1 - damp) + s * damp;
+        b[i] = input[t] + s * feedback;
+        if (++i === b.length) i = 0;
+        out[t] += y;
+      }
+    }
+    for (const len of alls) {
+      const ap = new Float32Array(Math.round((len + spread) * scale));
+      let j = 0;
+      for (let t = 0; t < n; t++) {
+        const b = ap[j];
+        const y = -out[t] + b;
+        ap[j] = out[t] + b * 0.5;
+        if (++j === ap.length) j = 0;
+        out[t] = y;
+      }
+    }
+    return out;
+  };
+  const wl = channel(0);
+  const wr = channel(23);
+  const l = new Float32Array(n);
+  const r = new Float32Array(n);
+  // Freeverb 的濕聲固定再乘 3
+  for (let t = 0; t < n; t++) {
+    l[t] = (t < left.length ? left[t] : 0) * dry + wl[t] * wet * 3;
+    r[t] = (t < right.length ? right[t] : 0) * dry + wr[t] * wet * 3;
+  }
+  return [l, r];
+}
+
+/** 最大絕對值 @param {Float32Array} buf */
+/**
+ * 前瞻峰值限制器（各聲道共用一個增益，直接改 channels）：需要的增益 = min(1, ceiling / 峰值)；
+ * 先往前看 lookahead 秒取最小值、再取同長度的平均，增益平順地降下來、峰值到的那一刻剛好降到位；
+ * 放開時以 release 秒的時間常數慢慢回到 1。loop = true 時當成循環處理（接縫前後一起算，循環點不會突然變大聲）。
+ * @param {Float32Array[]} channels
+ * @param {{ceiling: number, lookahead?: number, release?: number, loop?: boolean}} options
+ * @param {number} [sr]
+ * @returns {Float32Array[]}
+ */
+function limit(channels, { ceiling, lookahead = 0.005, release = 0.08, loop = false }, sr = SAMPLE_RATE) {
+  const n = channels[0].length;
+  const L = Math.max(1, Math.round(lookahead * sr));
+  const margin = loop ? Math.min(n, 2 * L + Math.round(6 * release * sr)) : 0;
+  const m = n + 2 * margin;
+  const at = (/** @type {number} */ i) => (loop ? ((((i - margin) % n) + n) % n) : i);
+  const need = new Float32Array(m);
+  for (let i = 0; i < m; i++) {
+    const k = at(i);
+    let p = 0;
+    for (const ch of channels) p = Math.max(p, Math.abs(ch[k]));
+    need[i] = p > ceiling ? ceiling / p : 1;
+  }
+  // 往前看的最小值：ahead[i] = min(need[i..i+L])（由右往左掃、單調佇列）
+  const ahead = new Float32Array(m);
+  const dq = new Int32Array(m);
+  let head = 0;
+  let tail = 0;
+  for (let i = m - 1; i >= 0; i--) {
+    while (tail > head && need[dq[tail - 1]] >= need[i]) tail--;
+    dq[tail++] = i;
+    while (dq[head] > i + L) head++;
+    ahead[i] = need[dq[head]];
+  }
+  // 平均 ahead[i−L..i]：峰值那一格的平均一定不超過它需要的增益；再加上慢慢放開
+  const k = 1 - Math.exp(-1 / (release * sr));
+  const gain = new Float32Array(m);
+  let acc = 0;
+  let g = 1;
+  for (let i = 0; i < m; i++) {
+    acc += ahead[i];
+    if (i > L) acc -= ahead[i - L - 1];
+    g = Math.min(acc / Math.min(i + 1, L + 1), g + (1 - g) * k);
+    gain[i] = g;
+  }
+  for (let i = margin; i < margin + n; i++) {
+    const idx = at(i);
+    for (const ch of channels) ch[idx] *= gain[i];
+  }
+  return channels;
+}
+
+function peakOf(buf) {
+  let p = 0;
+  for (let i = 0; i < buf.length; i++) p = Math.max(p, Math.abs(buf[i]));
+  return p;
+}
+
+/** 均方根 @param {Float32Array} buf @param {number} [from] @param {number} [to] */
+function rmsOf(buf, from = 0, to = buf.length) {
+  let s = 0;
+  for (let i = from; i < to; i++) s += buf[i] * buf[i];
+  return Math.sqrt(s / Math.max(1, to - from));
+}
+
+/** 原地乘上 gain，讓峰值變成 target（全靜音就不動） @param {Float32Array[]} channels @param {number} target */
+function normalize(channels, target) {
+  const p = Math.max(...channels.map(peakOf));
+  if (p > 0) for (const ch of channels) for (let i = 0; i < ch.length; i++) ch[i] *= target / p;
+  return channels;
+}
+
+/**
+ * 16 位元 PCM 的 WAV 檔（比對工具與除錯用）。
+ * @param {Float32Array[]} channels @param {number} [sr] @returns {Uint8Array}
+ */
+function encodeWav(channels, sr = SAMPLE_RATE) {
+  const n = Math.max(...channels.map((c) => c.length));
+  const ch = channels.length;
+  const bytes = new Uint8Array(44 + n * ch * 2);
+  const v = new DataView(bytes.buffer);
+  const text = (/** @type {number} */ at, /** @type {string} */ s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+  text(0, 'RIFF');
+  v.setUint32(4, 36 + n * ch * 2, true);
+  text(8, 'WAVE');
+  text(12, 'fmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, ch, true);
+  v.setUint32(24, sr, true);
+  v.setUint32(28, sr * ch * 2, true);
+  v.setUint16(32, ch * 2, true);
+  v.setUint16(34, 16, true);
+  text(36, 'data');
+  v.setUint32(40, n * ch * 2, true);
+  let at = 44;
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < ch; c++) {
+      const s = Math.max(-1, Math.min(1, channels[c][i] ?? 0));
+      v.setInt16(at, Math.round(s * 32767), true);
+      at += 2;
+    }
+  }
+  return bytes;
+}
+
+/** MIDI 音高 → Hz（A4 = 69 = 440 Hz） @param {number} midi */
+const hz = (midi) => 440 * 2 ** ((midi - 69) / 12);
+
+});
+// ── src/audio/engine.js
+define("src/audio/engine.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "MUSIC_LEVEL": { enumerable: true, get: () => MUSIC_LEVEL },
+  "DEFAULT_SOUND_SETTINGS": { enumerable: true, get: () => DEFAULT_SOUND_SETTINGS },
+  "AudioEngine": { enumerable: true, get: () => AudioEngine },
+});
+// @ts-check
+/**
+ * 瀏覽器的聲音輸出（整個專案唯一碰 AudioContext 與 speechSynthesis 的地方）：
+ *   - 音效、配樂：把 sfx.js、music.js 算好的取樣放進 AudioBuffer 播放；音樂、音效各一條匯流排，開關只調音量，
+ *     所以關掉音樂再打開，位置仍跟著牌局（重播的音樂位置由影片秒數決定）。
+ *     配樂的旋律層與節奏層是兩個同時起播的循環，節奏層的音量照段落（完整編制／輕柔段）事先排好開關。
+ *   - 報牌、喊聲：瀏覽器內建的中文語音合成（優先 zh-TW；找不到中文語音就不念）。四家用不同音高區分。
+ * 瀏覽器規定聲音要由使用者動作啟動：第一次點擊或按鍵時呼叫 unlock()。
+ * 沒有 WebAudio 的環境（Node、很舊的瀏覽器）所有方法都安靜地什麼都不做。
+ */
+const { SAMPLE_RATE } = __require("src/audio/dsp.js");
+const { renderThemeSteps } = __require("src/audio/music.js");
+const { SOUND_NAMES, renderSound } = __require("src/audio/sfx.js");
+
+/** 四家的聲線（語音合成的音高）：依座位 0..3 */
+const SEAT_PITCH = [1.0, 0.82, 1.28, 1.1];
+
+/**
+ * 音樂匯流排的音量（相對音效）：照影片第一局量的比例調——牌局空檔裡配樂的整體音量
+ * 比摸牌「叮」的主音小約 6 dB（完整編制；輕柔段再小約 5 dB），跟影片的差在 1.5 dB 內。
+ */
+const MUSIC_LEVEL = 0.92;
+
+const DEFAULT_SOUND_SETTINGS = Object.freeze({ music: true, sfx: true, voice: true, volume: 0.7 });
+
+/** @typedef {{music: boolean, sfx: boolean, voice: boolean, volume: number}} SoundSettings */
+
+class AudioEngine {
+  /** @param {{win?: any, settings?: Partial<SoundSettings>}} [options] */
+  constructor({ win = globalThis, settings = {} } = {}) {
+    this.win = win;
+    /** @type {SoundSettings} */
+    this.settings = { ...DEFAULT_SOUND_SETTINGS, ...settings };
+    /** @type {any} AudioContext */
+    this.ctx = null;
+    /** @type {any} */ this.master = null;
+    /** @type {any} */ this.musicBus = null;
+    /** @type {any} */ this.sfxBus = null;
+    /** @type {Map<string, any>} 音效名稱 → AudioBuffer */
+    this.buffers = new Map();
+    /** @type {{melody: any, rhythm: any}|null} 配樂兩層的 AudioBuffer（第一次啟動後才算） */
+    this.musicBuffers = null;
+    /** @type {{sources: any[], gain: any, rhythmGain: any}|null} 正在播的配樂 */
+    this.music = null;
+    /** @type {{offset: number, at: number, fullFrom: number, fullTo: number}|null} 想播的配樂位置與段落（配樂還沒算好時先記著，算好後補上經過的時間） */
+    this.musicWanted = null;
+    /** 配樂正在一步一步算 */
+    this.musicRendering = false;
+    /** @type {Set<any>} 還在播的音效 */
+    this.sources = new Set();
+    /** @type {Set<any>} 排著要念的語音計時器 */
+    this.timers = new Set();
+    /** @type {any} SpeechSynthesisVoice */
+    this.voice = null;
+    /** @type {Array<{t: number, sound?: string, voice?: string}>} 最近放過的聲音（驗證用，performance.now 毫秒） */
+    this.history = [];
+  }
+
+  /** 這個瀏覽器能不能出聲 */
+  get available() {
+    return typeof (this.win.AudioContext ?? this.win.webkitAudioContext) === 'function';
+  }
+
+  /** 已經由使用者動作啟動 */
+  get unlocked() {
+    return this.ctx != null;
+  }
+
+  /** 第一次點擊或按鍵時呼叫；之後再呼叫只負責把暫停的 AudioContext 叫醒 @returns {boolean} */
+  unlock() {
+    const Ctx = this.win.AudioContext ?? this.win.webkitAudioContext;
+    if (typeof Ctx !== 'function') return false;
+    if (!this.ctx) {
+      const ctx = new Ctx();
+      this.ctx = ctx;
+      this.master = ctx.createGain();
+      // 很多聲音疊在一起時（鞭炮＋配樂＋報牌）用壓縮器壓住，避免破音
+      const limiter = ctx.createDynamicsCompressor?.();
+      if (limiter) {
+        limiter.threshold.value = -10;
+        limiter.knee.value = 6;
+        limiter.ratio.value = 8;
+        this.master.connect(limiter);
+        limiter.connect(ctx.destination);
+      } else {
+        this.master.connect(ctx.destination);
+      }
+      this.musicBus = ctx.createGain();
+      this.musicBus.connect(this.master);
+      this.sfxBus = ctx.createGain();
+      this.sfxBus.connect(this.master);
+      this.applySettings();
+      const synth = this.win.speechSynthesis;
+      synth?.addEventListener?.('voiceschanged', () => { this.voice = null; });
+      // 音效約 0.2 秒、配樂約 1.2 秒才算完：排到這次點擊之後，配樂再分成小步算，不卡住畫面
+      this.win.setTimeout(() => {
+        for (const name of SOUND_NAMES) this.bufferOf(name);
+        this.win.setTimeout(() => this.prepareMusic(), 0);
+      }, 0);
+    }
+    if (this.ctx.state === 'suspended') void this.ctx.resume?.();
+    return true;
+  }
+
+  /** @param {Partial<SoundSettings>} patch */
+  setSettings(patch) {
+    this.settings = { ...this.settings, ...patch };
+    this.applySettings();
+    if (!this.settings.voice) this.cancelVoice();
+  }
+
+  /** @private */
+  applySettings() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const v = Math.max(0, Math.min(1, this.settings.volume));
+    this.master.gain.setTargetAtTime(v * v, t, 0.03);
+    this.musicBus.gain.setTargetAtTime(this.settings.music ? MUSIC_LEVEL : 0, t, 0.05);
+    this.sfxBus.gain.setTargetAtTime(this.settings.sfx ? 1 : 0, t, 0.03);
+  }
+
+  /** 音效的 AudioBuffer（第一次用到才算） @private @param {string} name */
+  bufferOf(name) {
+    let buf = this.buffers.get(name);
+    if (!buf) {
+      const data = renderSound(/** @type {import('./sfx.js').SoundName} */ (name));
+      buf = this.ctx.createBuffer(1, data.length, SAMPLE_RATE);
+      buf.copyToChannel(data, 0);
+      this.buffers.set(name, buf);
+    }
+    return buf;
+  }
+
+  /**
+   * 放一個音效。
+   * @param {string} name @param {{delay?: number, pan?: number, gain?: number}} [options] delay：幾秒後
+   */
+  play(name, { delay = 0, pan = 0, gain = 1 } = {}) {
+    const ctx = this.ctx;
+    if (!ctx || !this.settings.sfx || this.settings.volume <= 0) return;
+    const src = ctx.createBufferSource();
+    src.buffer = this.bufferOf(name);
+    let node = src;
+    if (gain !== 1) {
+      const g = ctx.createGain();
+      g.gain.value = gain;
+      node.connect(g);
+      node = g;
+    }
+    if (pan && typeof ctx.createStereoPanner === 'function') {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(p);
+      node = p;
+    }
+    node.connect(this.sfxBus);
+    this.sources.add(src);
+    src.onended = () => this.sources.delete(src);
+    src.start(ctx.currentTime + Math.max(0, delay));
+    this.note({ sound: name }, delay);
+  }
+
+  /**
+   * 從配樂第 offset 秒開始循環播（已在播就換位置）。配樂位置在 [fullFrom, fullTo) 之間是完整編制（兩層都放），
+   * 其他時候只放旋律層；offset 可以是負的（先播循環尾段，|offset| 秒後接到第 0 秒）。
+   * @param {number} [offset] @param {{fullFrom?: number, fullTo?: number}} [form] 省略 = 一直是完整編制
+   */
+  startMusic(offset = 0, { fullFrom = -Infinity, fullTo = Infinity } = {}) {
+    this.stopMusic();
+    const ctx = this.ctx;
+    this.musicWanted = { offset, at: ctx ? ctx.currentTime : 0, fullFrom, fullTo };
+    if (!ctx || !this.musicBuffers) return; // 配樂算好後 prepareMusic 會接著播
+    const now = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(1, now + 0.2);
+    gain.connect(this.musicBus);
+    // 節奏層的開關照配樂位置事先排好：位置 p 在 now + (p − offset) 秒
+    const full = (/** @type {number} */ p) => p >= fullFrom && p < fullTo;
+    const rhythmGain = ctx.createGain();
+    rhythmGain.gain.setValueAtTime(full(offset) ? 1 : 0, now);
+    for (const p of [fullFrom, fullTo]) {
+      if (Number.isFinite(p) && p > offset) rhythmGain.gain.setTargetAtTime(full(p) ? 1 : 0, now + (p - offset), 0.03);
+    }
+    rhythmGain.connect(gain);
+    const dur = this.musicBuffers.melody.duration;
+    const at = ((offset % dur) + dur) % dur;
+    const sources = [[this.musicBuffers.melody, gain], [this.musicBuffers.rhythm, rhythmGain]].map(([buf, out]) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(out);
+      src.start(now, at);
+      return src;
+    });
+    this.music = { sources, gain, rhythmGain };
+  }
+
+  stopMusic() {
+    this.musicWanted = null;
+    const m = this.music;
+    this.music = null;
+    if (!m || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    m.gain.gain.cancelScheduledValues(t);
+    m.gain.gain.setValueAtTime(m.gain.gain.value, t);
+    m.gain.gain.linearRampToValueAtTime(0, t + 0.12);
+    for (const src of m.sources) src.stop(t + 0.15);
+  }
+
+  /** 配樂正在播（或算好就會播） */
+  get musicPlaying() {
+    return this.music != null || this.musicWanted != null;
+  }
+
+  /** @private */
+  prepareMusic() {
+    if (this.musicBuffers || this.musicRendering || !this.ctx) return;
+    this.musicRendering = true;
+    // 一次算完約 1.2 秒會卡住畫面：一步一步算（每步最多約 0.2 秒），每步之間把執行緒還給瀏覽器
+    const steps = renderThemeSteps();
+    const step = () => {
+      const next = steps.next();
+      if (!next.done) {
+        this.win.setTimeout(step, 0);
+        return;
+      }
+      this.musicRendering = false;
+      const theme = next.value;
+      const stem = (/** @type {import('./music.js').Stem} */ s) => {
+        const buf = this.ctx.createBuffer(2, s.left.length, theme.sampleRate);
+        buf.copyToChannel(s.left, 0);
+        buf.copyToChannel(s.right, 1);
+        return buf;
+      };
+      this.musicBuffers = { melody: stem(theme.melody), rhythm: stem(theme.rhythm) };
+      const want = this.musicWanted;
+      if (want) this.startMusic(want.offset + (this.ctx.currentTime - want.at), { fullFrom: want.fullFrom, fullTo: want.fullTo });
+    };
+    step();
+  }
+
+  /**
+   * 念一段字（報牌、喊聲）。新的會蓋掉還沒念完的，語音才跟得上畫面。
+   * @param {string} text @param {{seat?: number, delay?: number}} [options]
+   */
+  speak(text, { seat = 0, delay = 0 } = {}) {
+    const synth = this.win.speechSynthesis;
+    const Utterance = this.win.SpeechSynthesisUtterance;
+    if (!this.ctx || !synth || typeof Utterance !== 'function' || !this.settings.voice || this.settings.volume <= 0) return;
+    const go = () => {
+      const voice = this.pickVoice();
+      if (!voice || !this.settings.voice) return;
+      const u = new Utterance(text);
+      u.voice = voice;
+      u.lang = voice.lang;
+      u.rate = 1.15;
+      u.pitch = SEAT_PITCH[seat] ?? 1;
+      u.volume = Math.min(1, this.settings.volume * 1.25);
+      if (synth.speaking || synth.pending) {
+        synth.cancel();
+        // Chrome 剛 cancel 就 speak 有時不出聲，隔一下再念
+        this.later(() => synth.speak(u), 0.03);
+      } else {
+        synth.speak(u);
+      }
+      this.note({ voice: text }, 0);
+    };
+    if (delay > 0) this.later(go, delay);
+    else go();
+  }
+
+  /** @private @param {() => void} fn @param {number} seconds */
+  later(fn, seconds) {
+    const id = this.win.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, seconds * 1000);
+    this.timers.add(id);
+  }
+
+  /** 找中文語音：zh-TW 優先，其次普通話，最後任何中文 @private */
+  pickVoice() {
+    if (this.voice) return this.voice;
+    const list = /** @type {any[]} */ (this.win.speechSynthesis?.getVoices?.() ?? []);
+    const lang = (/** @type {any} */ v) => String(v.lang ?? '').toLowerCase().replace('_', '-');
+    this.voice = list.find((v) => lang(v) === 'zh-tw')
+      ?? list.find((v) => /^zh-(cn|hans|sg)/.test(lang(v)))
+      ?? list.find((v) => lang(v).startsWith('zh') && !/hk|yue/.test(lang(v)))
+      ?? list.find((v) => lang(v).startsWith('zh'))
+      ?? null;
+    return this.voice;
+  }
+
+  /** 語音合成用的聲音名稱（沒有中文語音時為 null） */
+  get voiceName() {
+    return this.pickVoice()?.name ?? null;
+  }
+
+  /** 取消排著的與正在念的語音 */
+  cancelVoice() {
+    for (const id of this.timers) this.win.clearTimeout(id);
+    this.timers.clear();
+    this.win.speechSynthesis?.cancel?.();
+  }
+
+  /** 停掉所有音效與語音（配樂不動） */
+  silence() {
+    this.cancelVoice();
+    for (const src of this.sources) {
+      try {
+        src.stop();
+      } catch {
+        /* 還沒開始或已經停了 */
+      }
+    }
+    this.sources.clear();
+  }
+
+  /** @private @param {{sound?: string, voice?: string}} what @param {number} delay */
+  note(what, delay) {
+    this.history.push({ t: (this.win.performance?.now?.() ?? Date.now()) + delay * 1000, ...what });
+    if (this.history.length > 200) this.history.splice(0, this.history.length - 200);
+  }
+
+  /** 目前狀態（給 window.sandbox.audio 與驗證用） */
+  state() {
+    return {
+      available: this.available,
+      unlocked: this.unlocked,
+      context: this.ctx?.state ?? null,
+      sampleRate: this.ctx?.sampleRate ?? null,
+      musicReady: this.musicBuffers != null,
+      musicPlaying: this.music != null,
+      // 節奏層目前的音量（1 = 完整編制、0 = 輕柔段；瀏覽器回報的是正在算的那一格的值）
+      musicFull: this.music ? Math.round(this.music.rhythmGain.gain.value * 100) / 100 : null,
+      soundsReady: this.buffers.size,
+      voice: this.ctx ? this.voiceName : null,
+      settings: { ...this.settings },
+    };
+  }
+}
+
+});
+// ── src/audio/music.js
+define("src/audio/music.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "THEME": { enumerable: true, get: () => THEME },
+  "CHORDS": { enumerable: true, get: () => CHORDS },
+  "midiOf": { enumerable: true, get: () => midiOf },
+  "parseBar": { enumerable: true, get: () => parseBar },
+  "eighthOf": { enumerable: true, get: () => eighthOf },
+  "loopSecondsOf": { enumerable: true, get: () => loopSecondsOf },
+  "FORM": { enumerable: true, get: () => FORM },
+  "fullSecondsOf": { enumerable: true, get: () => fullSecondsOf },
+  "renderTheme": { enumerable: true, get: () => renderTheme },
+  "renderThemeSteps": { enumerable: true, get: () => renderThemeSteps },
+  "fullMix": { enumerable: true, get: () => fullMix },
+});
+// @ts-check
+/**
+ * 原創配樂：牌桌上的背景音樂。D 宮五聲音階（只用 D E F# A B），126 BPM，16 小節一循環（約 30.5 秒）。
+ *
+ * 拍速取參考影片牌局中背景音樂的節拍（約 126 BPM）；旋律、和聲、配器全部自己寫，與影片的曲子無關：
+ *   古箏（Karplus–Strong 撥弦）彈主旋律；較亮、較短的撥奏彈分解和弦；撥弦低音與柔和的長音墊底；
+ *   手鼓、木魚、沙鈴打節奏，每四小節開頭一聲小鈸；最後一小節古箏往上刮奏，接回開頭。
+ * 分成兩層同步循環：旋律層（古箏旋律、刮奏、分解和弦、長音）與節奏層（低音、手鼓、木魚、沙鈴、小鈸）。
+ * 段落照影片（FORM）：每局配完牌後配樂從頭開始，前 114 拍兩層都放（完整編制），之後只剩旋律層（輕柔段）。
+ * renderTheme() 算出可以無縫循環的立體聲：最後幾個音與殘響的尾巴繞回循環開頭。
+ */
+const { Rng } = __require("src/core/rng.js");
+const { SAMPLE_RATE, biquad, buffer, envelope, hz, limit, lowpass1, mixInto, mode, noise, osc, peakOf, pluck, reverb } = __require("src/audio/dsp.js");
+
+const THEME = Object.freeze({
+  bpm: 126,
+  /** 主旋律（古箏）：每小節 8 個八分音符；「音名:八分音符數」（省略 = 1），r 是休止 */
+  lead: Object.freeze([
+    'F#5:2 E5 D5 E5:2 A4:2',
+    'B4:2 D5 E5 F#5:3 E5',
+    'D5:2 B4 A4 B4:2 D5 B4',
+    'A4:6 r:2',
+    'F#5:2 E5 D5 E5:2 A5:2',
+    'F#5:2 E5 D5 B4:3 D5',
+    'E5:2 D5 B4 A4 B4 D5 E5',
+    'D5:6 r:2',
+    'A5 B5 A5 F#5 E5:2 F#5:2',
+    'A5:3 F#5 E5:2 D5:2',
+    'B4 D5 E5 F#5 E5 D5 B4:2',
+    'A4:4 B4:2 D5:2',
+    'F#5:2 E5 D5 E5:2 A4:2',
+    'B4:2 D5 E5 F#5:2 A5:2',
+    'B5:2 A5 F#5 E5 D5 E5:2',
+    'D5:4 r:4',
+  ]),
+  /** 每小節的和弦 */
+  chords: Object.freeze(['D', 'Bm', 'Em', 'A', 'D', 'Bm', 'Em', 'D', 'Bm', 'F#m', 'Em', 'A', 'D', 'Bm', 'Em', 'D']),
+  /** 最後一小節後半的古箏刮奏（由低往高） */
+  glissando: Object.freeze(['D4', 'E4', 'F#4', 'A4', 'B4', 'D5', 'E5', 'F#5', 'A5', 'B5', 'D6']),
+});
+
+/**
+ * 和弦的配置（全部只用五聲音階的音）：bass = 第 1、3 拍的低音，arp = 分解和弦的四個音，pad = 長音。
+ * @type {Readonly<Record<string, {bass: number[], arp: number[], pad: number[]}>>}
+ */
+const CHORDS = Object.freeze({
+  D: { bass: [38, 45], arp: [57, 62, 66, 69], pad: [50, 57] },
+  Bm: { bass: [47, 42], arp: [54, 59, 62, 66], pad: [47, 54] },
+  Em: { bass: [40, 47], arp: [52, 59, 62, 64], pad: [52, 59] },
+  A: { bass: [45, 40], arp: [52, 57, 59, 64], pad: [45, 52] },
+  'F#m': { bass: [42, 45], arp: [54, 57, 64, 66], pad: [54, 57] },
+});
+
+/** 分解和弦每個八分音符彈 arp 的第幾個音 */
+const ARP_PATTERN = [0, 1, 2, 3, 2, 1, 2, 3];
+
+const NOTE_RE = /^([A-G])(#|b)?(-?\d)$/;
+const STEP = /** @type {Record<string, number>} */ ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 });
+
+/** 音名 → MIDI 音高（C4 = 60） @param {string} name */
+function midiOf(name) {
+  const m = NOTE_RE.exec(name);
+  if (!m) throw new Error(`看不懂的音名：${name}`);
+  return 12 * (Number(m[3]) + 1) + STEP[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0);
+}
+
+/**
+ * 解析一小節：回傳每個音的 MIDI（休止為 null）、起點與長度（以八分音符計）。
+ * @param {string} text @returns {Array<{midi: number|null, start: number, length: number}>}
+ */
+function parseBar(text) {
+  let at = 0;
+  return text.trim().split(/\s+/).map((token) => {
+    const [name, len] = token.split(':');
+    const length = len ? Number(len) : 1;
+    const note = { midi: name === 'r' ? null : midiOf(name), start: at, length };
+    at += length;
+    return note;
+  });
+}
+
+/** 一個八分音符幾秒 @param {{bpm: number}} theme */
+const eighthOf = (theme) => 30 / theme.bpm;
+
+/** 一循環幾秒 @param {{bpm: number, lead: readonly string[]}} theme */
+const loopSecondsOf = (theme) => eighthOf(theme) * 8 * theme.lead.length;
+
+/**
+ * 每局配樂的段落（照影片第一、二局量到的）：配完牌後配樂從頭開始，前 114 拍（28.5 小節）低音與打擊樂都在，
+ * 之後退掉、只剩旋律層直到這局結束。影片第一局 20.17 秒起完整編制、74.45 秒退成輕柔段，在 126 BPM 剛好 114 拍；
+ * 第二局 118.3 秒起、約 172.6 秒退（同樣長）。
+ */
+const FORM = Object.freeze({ fullBeats: 114 });
+
+/** 完整編制幾秒（126 BPM 約 54.29 秒） @param {{bpm: number}} [theme] */
+const fullSecondsOf = (theme = THEME) => (FORM.fullBeats * 60) / theme.bpm;
+
+/** @typedef {{left: Float32Array, right: Float32Array}} Stem */
+
+/** 每層最尖的峰壓掉幾 dB */
+const LIMIT_DB = 9;
+
+/** @typedef {{melody: Stem, rhythm: Stem, seconds: number, sampleRate: number}} ThemeAudio */
+
+/**
+ * 算出整首：旋律層與節奏層，各自是可無縫循環的立體聲，用同一個倍數正規化（兩層相加的峰值 0.85）。
+ * @param {typeof THEME} [theme]
+ * @returns {ThemeAudio}
+ */
+function renderTheme(theme = THEME) {
+  const steps = renderThemeSteps(theme);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * 跟 renderTheme 一樣，但一步一步算（每步最多約 0.2 秒：每四小節、每次殘響、每次限制器），
+ * 瀏覽器可以在步與步之間先畫畫面，第一次點擊後才不會卡住一秒多。
+ * @param {typeof THEME} [theme]
+ * @returns {Generator<undefined, ThemeAudio, undefined>}
+ */
+function* renderThemeSteps(theme = THEME) {
+  const sr = SAMPLE_RATE;
+  const e8 = eighthOf(theme);
+  const barSec = e8 * 8;
+  const loopN = Math.round(loopSecondsOf(theme) * sr);
+  const total = loopN / sr + 3;
+  const layers = { melody: [buffer(total), buffer(total)], rhythm: [buffer(total), buffer(total)] };
+  /** @param {'melody'|'rhythm'} layer @param {Float32Array} mono @param {number} at @param {number} gain @param {number} pan */
+  const put = (layer, mono, at, gain, pan) => {
+    const [L, R] = layers[layer];
+    const a = ((pan + 1) * Math.PI) / 4;
+    mixInto(L, mono, at, gain * Math.cos(a));
+    mixInto(R, mono, at, gain * Math.sin(a));
+  };
+  const rng = new Rng('theme');
+  const human = () => (rng.next() - 0.5) * 0.012;
+
+  for (let b = 0; b < theme.lead.length; b++) {
+    for (const note of parseBar(theme.lead[b])) {
+      if (note.midi == null) continue;
+      const at = b * barSec + note.start * e8 + human();
+      const len = note.length * e8;
+      const tone = pluck(hz(note.midi), len + 1.1, { sustain: 1.5, bright: 0.4, position: 0.13, seed: `lead/${b}/${note.start}` });
+      biquad(tone, { type: 'lowpass', freq: 1700, q: 0.6 });
+      put('melody', tone, at, 0.55 * (note.start % 2 === 0 ? 1 : 0.86), 0.12);
+    }
+    if (b % 4 === 3) yield;
+  }
+
+  theme.glissando.forEach((name, i) => {
+    const at = (theme.lead.length - 1) * barSec + 4 * e8 + 0.05 + i * 0.072;
+    const tone = pluck(hz(midiOf(name)), 1.6, { sustain: 1.4, bright: 0.6, position: 0.12, seed: `gliss/${i}` });
+    put('melody', tone, at, 0.3 + i * 0.012, -0.3 + (0.6 * i) / (theme.glissando.length - 1));
+  });
+
+  for (let b = 0; b < theme.chords.length; b++) {
+    const chord = CHORDS[theme.chords[b]];
+    const t0 = b * barSec;
+    ARP_PATTERN.forEach((k, i) => {
+      const tone = pluck(hz(chord.arp[k]), 0.55, { sustain: 0.45, bright: 0.45, position: 0.08, seed: `arp/${b}/${i}` });
+      biquad(tone, { type: 'lowpass', freq: 1300, q: 0.6 });
+      put('melody', tone, t0 + i * e8 + human(), i % 2 === 0 ? 0.24 : 0.17, -0.38);
+    });
+    chord.bass.forEach((m, i) => {
+      const at = t0 + i * 4 * e8;
+      const string = pluck(hz(m), 1.0, { sustain: 1.0, bright: 0.2, position: 0.32, seed: `bass/${b}/${i}` });
+      put('rhythm', string, at, 0.5, 0);
+      const sub = osc(0.9, hz(m), { type: 'triangle' });
+      envelope(sub, { attack: 0.006, decay: 0.35, release: 0.08 });
+      put('melody', sub, at, 0.22, 0);
+    });
+    chord.pad.forEach((m, i) => {
+      const pad = osc(barSec + 0.4, hz(m) * (i === 0 ? 0.999 : 1.001), { type: 'triangle' });
+      lowpass1(pad, 700);
+      envelope(pad, { attack: 0.35, hold: barSec - 0.3, decay: 0.5, release: 0.4 });
+      put('rhythm', pad, t0, 0.07, i === 0 ? -0.3 : 0.3);
+    });
+    if (b % 4 === 3) yield;
+  }
+
+  for (let b = 0; b < theme.lead.length; b++) {
+    const t0 = b * barSec;
+    const s16 = e8 / 2;
+    const section = Math.floor(b / 4);
+    const drums = [0, 8];
+    if (b % 4 === 2) drums.push(14);
+    if (section === 2) drums.push(10);
+    for (const p of drums) put('rhythm', drum(`drum/${b}/${p}`), t0 + p * s16, p === 0 ? 0.42 : 0.34, 0);
+    for (const p of [4, 12]) put('rhythm', block(2050, `blk/${b}/${p}`), t0 + p * s16 + human(), 0.12, 0.42);
+    if (section === 2) for (const p of [6, 14]) put('rhythm', block(1480, `blk2/${b}/${p}`), t0 + p * s16 + human(), 0.08, 0.42);
+    for (let p = 0; p < 16; p += 2) {
+      // 沙鈴一半在旋律層：輕柔段還留著一點沙沙聲（影片的輕柔段高頻只比完整編制小約 9 dB）
+      const shk = shaker(`shk/${b}/${p}`);
+      const at = t0 + p * s16 + human();
+      const level = p % 4 === 2 ? 0.07 : 0.04;
+      put('melody', shk, at, level * 0.4, -0.25);
+      put('rhythm', shk, at, level * 0.6, -0.25);
+    }
+    if (b % 4 === 0) put('rhythm', cymbal(`cym/${b}`), t0, 0.1, 0.3);
+    if (b % 4 === 3) yield;
+  }
+
+  /** 加殘響，再把循環點之後的部分（最後幾個音與殘響）繞回開頭，重複播放時接縫聽不出來 @param {Float32Array[]} pair @returns {Stem} */
+  const wrap = ([L, R]) => {
+    const [wl, wr] = reverb(L, R, { room: 0.72, damp: 0.45, wet: 0.22, tail: 1.5 });
+    const left = new Float32Array(loopN);
+    const right = new Float32Array(loopN);
+    for (let i = 0; i < wl.length; i++) {
+      left[i % loopN] += wl[i];
+      right[i % loopN] += wr[i];
+    }
+    return { left, right };
+  };
+  const melody = wrap(layers.melody);
+  yield;
+  const rhythm = wrap(layers.rhythm);
+  yield;
+  // 撥弦與鼓的起音很尖：兩層各自用前瞻限制器把最尖的峰壓掉 LIMIT_DB，峰均比才接近影片的配樂（約 10–11.5 dB），
+  // 整體開得夠大聲也不會讓總輸出的壓縮器跟著鼓點一直壓
+  for (const stem of [melody, rhythm]) {
+    const peak = Math.max(peakOf(stem.left), peakOf(stem.right));
+    limit([stem.left, stem.right], { ceiling: peak * 10 ** (-LIMIT_DB / 20), loop: true });
+    yield;
+  }
+  const full = fullMix({ melody, rhythm });
+  const k = 0.85 / Math.max(peakOf(full.left), peakOf(full.right));
+  for (const ch of [melody.left, melody.right, rhythm.left, rhythm.right]) for (let i = 0; i < loopN; i++) ch[i] *= k;
+  return { melody, rhythm, seconds: loopN / sr, sampleRate: sr };
+}
+
+/** 完整編制（兩層相加） @param {{melody: Stem, rhythm: Stem}} layers @returns {Stem} */
+function fullMix({ melody, rhythm }) {
+  const left = new Float32Array(melody.left.length);
+  const right = new Float32Array(melody.right.length);
+  for (let i = 0; i < left.length; i++) {
+    left[i] = melody.left[i] + rhythm.left[i];
+    right[i] = melody.right[i] + rhythm.right[i];
+  }
+  return { left, right };
+}
+
+/** 手鼓：音高往下掉的低音＋一點皮面雜音 @param {string} seed */
+function drum(seed) {
+  const out = osc(0.35, (t) => 78 + 70 * Math.exp(-t / 0.03));
+  envelope(out, { attack: 0.002, decay: 0.11, release: 0.05 });
+  const skin = noise(0.05, seed);
+  biquad(skin, { type: 'bandpass', freq: 900, q: 0.8 });
+  envelope(skin, { attack: 0.001, decay: 0.012, release: 0.01 });
+  mixInto(out, skin, 0, 0.35);
+  return out;
+}
+
+/** 木魚：兩個短促的木頭模態 @param {number} f @param {string} seed */
+function block(f, seed) {
+  const out = buffer(0.12);
+  mixInto(out, mode(0.12, f, 0.022), 0, 1);
+  mixInto(out, mode(0.12, f * 1.58, 0.012), 0, 0.4);
+  const n = noise(0.004, seed);
+  mixInto(out, n, 0, 0.2);
+  return out;
+}
+
+/** 沙鈴 @param {string} seed */
+function shaker(seed) {
+  const n = noise(0.08, seed);
+  biquad(n, { type: 'highpass', freq: 5500 });
+  return envelope(n, { attack: 0.006, decay: 0.022, release: 0.02 });
+}
+
+/** 小鈸 @param {string} seed */
+function cymbal(seed) {
+  const n = noise(1.4, seed);
+  biquad(n, { type: 'bandpass', freq: 6800, q: 0.6 });
+  envelope(n, { attack: 0.002, decay: 0.45, release: 0.1 });
+  const out = buffer(1.4);
+  mixInto(out, n, 0, 1);
+  for (const [f, a] of [[3310, 0.15], [4980, 0.12], [6420, 0.1]]) mixInto(out, mode(1.4, f, 0.35), 0, a);
+  return out;
+}
+
+});
+// ── src/audio/sfx.js
+define("src/audio/sfx.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "TSUMO_HIT": { enumerable: true, get: () => TSUMO_HIT },
+  "SOUND_NAMES": { enumerable: true, get: () => SOUND_NAMES },
+  "renderSound": { enumerable: true, get: () => renderSound },
+});
+// @ts-check
+/**
+ * 原創音效：全部用 audio/dsp.js 現算（牌碰桌面、骰子、鈴聲、重擊、鞭炮、錢幣……），不載入錄音檔。
+ * 什麼時候響哪一個由 audio/cues.js 決定；時間點量自參考影片第一局（docs/video-hand1.md 的「聲音」）。
+ *
+ * 每個音效是單聲道 Float32Array（取樣率 SAMPLE_RATE），峰值照 LEVELS 設定，彼此的相對音量在這裡就定好；
+ * 同一個名稱每次算出來的取樣完全相同（雜訊有固定種子）。
+ */
+const { Rng } = __require("src/core/rng.js");
+const { SAMPLE_RATE, biquad, buffer, envelope, fmBell, hz, mixInto, mode, noise, normalize, osc, pluck } = __require("src/audio/dsp.js");
+
+/**
+ * 牌、骰子打在桌面上的一聲：幾個高頻模態（材質的硬響）＋桌面低頻＋極短的雜音。
+ * @param {string} seed
+ * @param {{pitch?: number, hard?: number, body?: number, amp?: number}} [options]
+ */
+function clack(seed, { pitch = 1, hard = 1, body = 1, amp = 1 } = {}) {
+  const rng = new Rng(seed);
+  const j = () => 1 + (rng.next() - 0.5) * 0.06;
+  const out = buffer(0.16);
+  mixInto(out, mode(0.16, 1290 * pitch * j(), 0.018 * hard), 0, 0.32);
+  mixInto(out, mode(0.16, 2380 * pitch * j(), 0.011 * hard), 0, 0.5);
+  mixInto(out, mode(0.16, 3710 * pitch * j(), 0.007 * hard), 0, 0.36);
+  mixInto(out, mode(0.16, 5530 * pitch * j(), 0.004 * hard), 0, 0.22);
+  mixInto(out, mode(0.16, 185 * j(), 0.028), 0, 0.3 * body);
+  const n = noise(0.008, `${seed}/n`);
+  envelope(n, { attack: 0.0002, decay: 0.0012, release: 0.001 });
+  biquad(n, { type: 'highpass', freq: 1800 });
+  mixInto(out, n, 0, 0.9);
+  for (let i = 0; i < out.length; i++) out[i] *= amp;
+  return out;
+}
+
+/**
+ * 一串碰撞聲：times 是各下的秒數，amps 是各下的大小。
+ * @param {string} seed @param {number} seconds @param {number[]} times @param {(i: number) => number} amp
+ * @param {{pitch?: number, spread?: number, hard?: number}} [options]
+ */
+function clatter(seed, seconds, times, amp, { pitch = 1, spread = 0.12, hard = 1 } = {}) {
+  const rng = new Rng(seed);
+  const out = buffer(seconds);
+  times.forEach((t, i) => {
+    const p = pitch * (1 + (rng.next() - 0.5) * spread);
+    mixInto(out, clack(`${seed}/${i}`, { pitch: p, hard, body: 0.6 }), t, amp(i));
+  });
+  return out;
+}
+
+/** 刷的一聲：帶通雜音從 f0 掃到 f1 @param {string} seed @param {number} seconds @param {number} f0 @param {number} f1 */
+function whooshOf(seed, seconds, f0, f1) {
+  const n = noise(seconds, seed);
+  biquad(n, { type: 'bandpass', freq: (t) => f0 * (f1 / f0) ** Math.min(1, t / seconds), q: 1.1 });
+  const peakAt = seconds * 0.45;
+  for (let i = 0; i < n.length; i++) {
+    const t = i / SAMPLE_RATE;
+    n[i] *= t < peakAt ? (t / peakAt) ** 1.5 : Math.exp(-(t - peakAt) / (seconds * 0.22));
+  }
+  return n;
+}
+
+/** 低沉的一擊（音高往下掉的正弦，像大鼓或衝擊） @param {number} seconds @param {number} f0 @param {number} f1 @param {number} decay */
+function boom(seconds, f0, f1, decay) {
+  const s = osc(seconds, (t) => f1 + (f0 - f1) * Math.exp(-t / 0.06));
+  return envelope(s, { attack: 0.002, decay, release: 0.05 });
+}
+
+/** 鈸、碎音：高通雜訊加幾個金屬模態 @param {string} seed @param {number} seconds @param {number} decay */
+function crash(seed, seconds, decay) {
+  const n = noise(seconds, seed);
+  biquad(n, { type: 'highpass', freq: 3800 });
+  envelope(n, { attack: 0.001, decay, release: 0.05 });
+  const out = buffer(seconds);
+  mixInto(out, n, 0, 0.8);
+  for (const [f, a] of [[3320, 0.12], [5140, 0.1], [6870, 0.08], [8130, 0.06]]) mixInto(out, mode(seconds, f, decay * 0.7), 0, a);
+  return out;
+}
+
+/** @param {Float32Array} buf @param {number} level */
+const level = (buf, level) => normalize([buf], level)[0];
+
+/**
+ * 你摸牌後的「叮」：一個乾淨的 668 Hz 純音（影片量到的主音，看不到泛音）。
+ * 起音 0.07 秒、撐到 0.14 秒，再一路收到 0.62 秒
+ * （用跟影片相同的量法配出來：+0.05 秒小 2.7 dB、+0.15 最大、+0.3 小 3.4、+0.45 小 9、+0.6 小 28 dB）。
+ */
+function ding() {
+  const end = 0.62;
+  const out = osc(end, 668);
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SAMPLE_RATE;
+    out[i] *= t < 0.07 ? t / 0.07 : t < 0.14 ? 1 : Math.max(0, (end - t) / (end - 0.14));
+  }
+  return out;
+}
+
+/**
+ * 提示列出現（可以吃碰槓胡）：一聲清亮的「叮」，兩個分音同時響起：4436 Hz 為主、2358 Hz 小約 6 dB，再一絲 6.7 kHz。
+ * 每個分音都是一下很快的敲擊（τ 0.03–0.04 秒）帶一條長尾巴，0.45 秒後尾巴收得更快
+ * （照影片 43.83、95.45、96.95 秒三聲量到的頻率、強弱與衰減）。
+ */
+function alert() {
+  const seconds = 1;
+  const out = buffer(seconds);
+  /** 一個分音：敲擊（振幅 strike、τ hit 秒）＋尾巴（振幅 tail、τ tau 秒） */
+  const partial = (/** @type {number} */ f, /** @type {number} */ strike, /** @type {number} */ hit, /** @type {number} */ tail, /** @type {number} */ tau) => {
+    mixInto(out, mode(seconds, f, hit, strike), 0, 1);
+    mixInto(out, mode(seconds, f, tau, tail), 0, 1);
+  };
+  // 參數用跟影片相同的量法（22050 Hz、2048 點窗）配出來：4436 Hz 的曲線 0／−13.9／−16／−17.4／−25 dB（影片 0／−14.1／−16.1／−16.5／−25.7）
+  partial(4436, 1, 0.03, 0.06, 1.2);
+  partial(2358, 0.238, 0.04, 0.071, 0.5);
+  mixInto(out, mode(0.2, 6700, 0.03, 0.05), 0, 1);
+  const knee = Math.round(0.45 * SAMPLE_RATE);
+  for (let i = knee; i < out.length; i++) out[i] *= Math.exp(-(i - knee) / (0.193 * SAMPLE_RATE));
+  return envelope(out, { attack: 0.002, release: 0.03 });
+}
+
+/** 吃、碰的金字：低音一擊＋金屬響＋刷聲 */
+function callout() {
+  const out = buffer(0.8);
+  mixInto(out, boom(0.5, 190, 68, 0.12), 0, 0.9);
+  mixInto(out, fmBell(hz(79), 0.7, { ratio: 1.41, index: 2.6, indexDecay: 0.09, decay: 0.26 }), 0.005, 0.45);
+  const s = noise(0.14, 'callout/swish');
+  biquad(s, { type: 'highpass', freq: 3000 });
+  envelope(s, { attack: 0.004, decay: 0.035, release: 0.02 });
+  mixInto(out, s, 0, 0.5);
+  return out;
+}
+
+/** 槓：兩下重擊＋較低的鑼 */
+function kong() {
+  const out = buffer(1.1);
+  mixInto(out, boom(0.5, 170, 60, 0.12), 0, 0.85);
+  mixInto(out, boom(0.6, 150, 52, 0.16), 0.12, 1);
+  mixInto(out, fmBell(hz(67), 1.0, { ratio: 1.48, index: 3, indexDecay: 0.12, decay: 0.38 }), 0.12, 0.45);
+  const s = noise(0.16, 'kong/swish');
+  biquad(s, { type: 'highpass', freq: 2600 });
+  envelope(s, { attack: 0.003, decay: 0.04, release: 0.02 });
+  mixInto(out, s, 0.115, 0.45);
+  return out;
+}
+
+/** 聽：五聲音階往上閃一串鈴 */
+function ready() {
+  const out = buffer(0.9);
+  [86, 88, 90, 93, 95, 98].forEach((m, i) => {
+    mixInto(out, fmBell(hz(m), 0.6, { ratio: 3.01, index: 0.6, indexDecay: 0.05, decay: 0.16 }), i * 0.035, 0.55 - i * 0.04);
+  });
+  mixInto(out, crash('ready/air', 0.7, 0.18), 0.02, 0.12);
+  return out;
+}
+
+/** 「自摸」大字定格的那一擊在音效開始後幾秒（影片 98.05 刷聲、98.48 重擊） */
+const TSUMO_HIT = 0.45;
+
+/** 自摸的大字：先一道亮光刷過（大字出現），TSUMO_HIT 秒後重低音＋鑼＋碎音（「自摸！」定格） */
+function tsumo() {
+  const out = buffer(2.7);
+  mixInto(out, whooshOf('tsumo/shine', 0.35, 1800, 7000), 0, 0.5);
+  mixInto(out, fmBell(hz(86), 0.5, { ratio: 2.01, index: 1.2, indexDecay: 0.1, decay: 0.15 }), 0.02, 0.15);
+  const hit = TSUMO_HIT;
+  mixInto(out, boom(1.2, 120, 38, 0.42), hit, 1);
+  mixInto(out, fmBell(hz(43), 2.2, { ratio: 1.483, index: 4, indexDecay: 0.3, decay: 0.9 }), hit + 0.01, 0.5);
+  mixInto(out, fmBell(hz(55), 2.0, { ratio: 2.76, index: 1.5, indexDecay: 0.2, decay: 0.55 }), hit + 0.01, 0.2);
+  mixInto(out, crash('tsumo/crash', 1.6, 0.42), hit + 0.005, 0.55);
+  return out;
+}
+
+/**
+ * 掌聲：很多下短促的拍手（帶通雜音）隨機疊成一片，起音 0.25 秒、最後 0.8 秒淡出。
+ * @param {string} seed @param {number} seconds @param {number} rate 平均每秒幾下
+ */
+function applause(seed, seconds, rate) {
+  const out = buffer(seconds);
+  const rng = new Rng(seed);
+  let t = 0;
+  for (let i = 0; t < seconds - 0.03; i++) {
+    const clap = noise(0.03, `${seed}/${i}`);
+    biquad(clap, { type: 'bandpass', freq: 900 + rng.next() * 2600, q: 1.2 });
+    envelope(clap, { attack: 0.0008, decay: 0.006 + rng.next() * 0.006, release: 0.005 });
+    mixInto(out, clap, t, 0.4 + rng.next() * 0.6);
+    t += -Math.log(1 - rng.next()) / rate;
+  }
+  return envelope(out, { attack: 0.25, hold: seconds, release: 0.8 });
+}
+
+/**
+ * 過場的慶祝（約 4.2 秒）：前 2 秒鞭炮、整段掌聲鋪底、古箏往上刮奏與最後的和弦輪指。
+ * 影片 100.45–104.6 秒是一整片連續的歡呼噪音，這裡用鞭炮＋掌聲做出同樣長度與密度的一片聲音。
+ */
+function fanfare() {
+  const seconds = 4.2;
+  const out = buffer(seconds);
+  const rng = new Rng('fanfare/crackers');
+  let t = 0.02;
+  for (let i = 0; t < 2.0; i++) {
+    const n = noise(0.012, `fanfare/c${i}`);
+    biquad(n, { type: 'bandpass', freq: 2200 + rng.next() * 3800, q: 0.9 });
+    envelope(n, { attack: 0.0003, decay: 0.0025 + rng.next() * 0.002, release: 0.002 });
+    mixInto(out, n, t, (0.5 + rng.next() * 0.5) * (1 - t / 2.6));
+    t += rng.next() < 0.3 ? 0.008 + rng.next() * 0.012 : 0.025 + rng.next() * 0.045;
+  }
+  mixInto(out, applause('fanfare/applause', seconds, 70), 0, 0.5);
+  const run = [74, 76, 78, 81, 83, 86, 88, 90, 93];
+  run.forEach((m, i) => mixInto(out, pluck(hz(m), 0.9, { sustain: 0.9, bright: 0.75, position: 0.12, seed: `fanfare/run${i}` }), 0.04 + i * 0.055, 0.5));
+  const chord = [74, 81, 86, 90];
+  for (let k = 0; k < 14; k++) {
+    chord.forEach((m, i) => {
+      if ((k + i) % 2 === 0) mixInto(out, pluck(hz(m), 0.5, { sustain: 0.5, bright: 0.65, position: 0.1, seed: `fanfare/t${k}/${i}` }), 0.62 + k * 0.055, 0.22 * (1 - k / 18));
+    });
+  }
+  chord.forEach((m, i) => mixInto(out, pluck(hz(m), 1.6, { sustain: 1.6, bright: 0.6, position: 0.14, seed: `fanfare/end${i}` }), 1.42, 0.35));
+  return out;
+}
+
+/** 結算面板的錢幣聲 */
+function coins() {
+  const out = buffer(1.1);
+  const rng = new Rng('coins');
+  let t = 0;
+  for (let i = 0; i < 10; i++) {
+    const f = 3200 + rng.next() * 2400;
+    mixInto(out, fmBell(f, 0.35, { ratio: 2.76, index: 1.4, indexDecay: 0.02, decay: 0.07 + rng.next() * 0.1 }), t, 0.35 + rng.next() * 0.4);
+    t += 0.04 + rng.next() * 0.08 * (1 + i / 6);
+  }
+  return out;
+}
+
+/** 貼圖跳出來的「啵」 */
+function sticker() {
+  const out = buffer(0.2);
+  const s = osc(0.2, (t) => 380 + 600 * Math.exp(-t / 0.02));
+  envelope(s, { attack: 0.002, decay: 0.045, release: 0.02 });
+  mixInto(out, s, 0, 1);
+  mixInto(out, mode(0.2, 2600, 0.004), 0, 0.25);
+  return out;
+}
+
+/** 按鈕的「答」 */
+function tap() {
+  const out = buffer(0.06);
+  mixInto(out, mode(0.06, 1900, 0.006), 0, 1);
+  mixInto(out, mode(0.06, 3100, 0.003), 0, 0.4);
+  return out;
+}
+
+/** 骰子落進骰盤：三顆先後撞到盤底、彈幾下、最後滾動停住（約 0.95 秒） */
+function dice() {
+  const rng = new Rng('dice');
+  const times = [];
+  const amps = [];
+  for (let d = 0; d < 3; d++) {
+    let t = d * 0.022 + rng.next() * 0.01;
+    let gap = 0.15 + rng.next() * 0.03;
+    let a = 1 - d * 0.12;
+    while (t < 0.62) {
+      times.push(t);
+      amps.push(a);
+      t += gap;
+      gap *= 0.68;
+      a *= 0.72;
+      if (gap < 0.018) break;
+    }
+  }
+  for (let t = 0.3; t < 0.85; t += 0.018 + rng.next() * 0.03) {
+    times.push(t);
+    amps.push(0.16 * (1 - (t - 0.3) / 0.6));
+  }
+  const out = clatter('dice/hits', 1.0, times, (i) => amps[i], { pitch: 1.35, spread: 0.2, hard: 0.7 });
+  mixInto(out, mode(1.0, 236, 0.05), 0, 0.25);
+  return out;
+}
+
+/** 四邊牌牆長出來（0.9 秒，一路輕輕的喀喀聲） */
+function wall() {
+  const rng = new Rng('wall');
+  const times = [];
+  for (let t = 0; t < 0.88; t += 0.034 + rng.next() * 0.02) times.push(t);
+  return clatter('wall/hits', 1.05, times, (i) => 0.45 + 0.3 * Math.sin(i * 1.7) ** 2, { pitch: 0.92, spread: 0.18, hard: 0.8 });
+}
+
+/** 一輪配牌（每家 4 張一起落下） */
+function deal() {
+  const times = [0, 0.018, 0.05, 0.068, 0.1, 0.118, 0.15, 0.168];
+  return clatter('deal/hits', 0.36, times, (i) => (i % 2 === 0 ? 1 : 0.6), { pitch: 0.95, spread: 0.15 });
+}
+
+/** 補花理牌：一陣洗牌似的碰撞加滑動 */
+function sort() {
+  const rng = new Rng('sort');
+  const times = [];
+  for (let t = 0; t < 0.32; t += 0.02 + rng.next() * 0.025) times.push(t);
+  const out = clatter('sort/hits', 0.5, times, (i) => 0.4 + 0.6 * rng.next(), { pitch: 1.05, spread: 0.2, hard: 0.8 });
+  mixInto(out, whooshOf('sort/slide', 0.3, 1400, 2600), 0, 0.25);
+  return out;
+}
+
+/** 摸牌：輕輕滑一下再一聲小小的喀 */
+function draw() {
+  const out = buffer(0.16);
+  mixInto(out, whooshOf('draw/slide', 0.06, 1800, 3200), 0, 0.35);
+  mixInto(out, clack('draw', { pitch: 1.12, hard: 0.7, body: 0.4 }), 0.04, 0.8);
+  return out;
+}
+
+/** 流局：一聲低低的鑼 */
+function drawGame() {
+  const out = buffer(1.6);
+  mixInto(out, fmBell(hz(45), 1.6, { ratio: 1.483, index: 2.5, indexDecay: 0.25, decay: 0.6 }), 0, 1);
+  return out;
+}
+
+/** 每個音效的做法與峰值（相對音量） */
+const RECIPES = Object.freeze({
+  discard: [() => clack('discard', { pitch: 1, hard: 1.1 }), 0.8],
+  draw: [draw, 0.38],
+  place: [() => clack('place', { pitch: 0.84, hard: 1.2, body: 1.4 }), 0.5],
+  dice: [dice, 0.62],
+  whoosh: [() => whooshOf('whoosh', 0.3, 700, 2600), 0.32],
+  swish: [() => whooshOf('swish', 0.16, 1500, 4200), 0.26],
+  wall: [wall, 0.3],
+  deal: [deal, 0.42],
+  sort: [sort, 0.45],
+  ding: [ding, 0.42],
+  alert: [alert, 0.5],
+  callout: [callout, 0.82],
+  kong: [kong, 0.88],
+  ready: [ready, 0.6],
+  tsumo: [tsumo, 0.95],
+  fanfare: [fanfare, 0.78],
+  coins: [coins, 0.5],
+  sticker: [sticker, 0.4],
+  tap: [tap, 0.32],
+  drawGame: [drawGame, 0.7],
+});
+
+/** @typedef {keyof typeof RECIPES} SoundName */
+
+/** 所有音效名稱 @type {SoundName[]} */
+const SOUND_NAMES = /** @type {SoundName[]} */ (Object.keys(RECIPES));
+
+/** 算出一個音效（單聲道，取樣率 SAMPLE_RATE） @param {SoundName} name */
+function renderSound(name) {
+  const recipe = RECIPES[name];
+  if (!recipe) throw new Error(`沒有這個音效：${name}`);
+  const [make, peak] = recipe;
+  return level(make(), peak);
+}
+
+});
 // ── src/browser/main.js
 define("src/browser/main.js", function (exports, __require) {
 'use strict';
@@ -410,6 +2377,9 @@ Object.defineProperties(exports, {
  * 瀏覽器組裝點（composition root）：建立 DI 容器、註冊兩種模式、接上工具列。
  * 這裡是唯一同時認識 DOM、畫布實作與 Session 的地方。
  */
+const { replayCues, replayMusic } = __require("src/audio/cues.js");
+const { LiveSound, ReplaySound } = __require("src/audio/director.js");
+const { AudioEngine, DEFAULT_SOUND_SETTINGS } = __require("src/audio/engine.js");
 const { SCRIPTS, scriptById } = __require("src/core/scripts/index.js");
 const { buildWall } = __require("src/core/wall.js");
 const { Container } = __require("src/di/container.js");
@@ -436,6 +2406,7 @@ const STORAGE_KEY = 'omg-sandbox:settings';
  * @property {string} seed
  * @property {number} rounds
  * @property {number} overlayOpacity
+ * @property {import('../audio/engine.js').SoundSettings} sound
  */
 
 /** @returns {Settings} */
@@ -443,12 +2414,12 @@ function loadSettings() {
   /** @type {Settings} */
   const defaults = {
     mode: 'rendered', speed: 1, autoPlay: false, timer: true, oneClick: false, oneToOne: false,
-    seed: randomSeed(), rounds: 4, overlayOpacity: 40,
+    seed: randomSeed(), rounds: 4, overlayOpacity: 40, sound: { ...DEFAULT_SOUND_SETTINGS },
   };
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
     // 模式與代打不沿用：重新整理後一律從有畫面、自己操作開始
-    return { ...defaults, ...saved, mode: defaults.mode, autoPlay: defaults.autoPlay };
+    return { ...defaults, ...saved, sound: { ...defaults.sound, ...saved.sound }, mode: defaults.mode, autoPlay: defaults.autoPlay };
   } catch {
     return defaults;
   }
@@ -488,10 +2459,19 @@ function download(name, data, type) {
 
 const settings = loadSettings();
 const stage = $('stage');
-/** 劇本重播中（null = 一般牌局） @type {{id: string, player: ReplayPlayer, view: CanvasView}|null} */
+/** 劇本重播中（null = 一般牌局） @type {{id: string, player: ReplayPlayer, view: CanvasView, sound: ReplaySound}|null} */
 let replay = null;
 /** 疊圖（選的參考圖） @type {string|null} */
 let overlayUrl = null;
+
+// ------------------------------------------------------------ 聲音
+
+/** 音效、配樂（自己合成）與報牌語音；瀏覽器規定第一次點擊或按鍵後才能出聲 */
+const audio = new AudioEngine({ win: window, settings: settings.sound });
+const liveSound = new LiveSound({ output: audio, speed: () => settings.speed });
+const unlockAudio = () => audio.unlock();
+window.addEventListener('pointerdown', unlockAudio, { capture: true });
+window.addEventListener('keydown', unlockAudio, { capture: true });
 
 // ------------------------------------------------------------ DI 組裝
 
@@ -516,6 +2496,9 @@ registerRendered(container, {
     });
     view.onHover((hit) => {
       if (!replay) c.resolve(TOKENS.session).handleHover(hit);
+    });
+    view.onPresent((frame, events) => {
+      if (!replay) liveSound.present(frame, events);
     });
     return view;
   },
@@ -548,6 +2531,12 @@ const roundsSelect = /** @type {HTMLSelectElement} */ ($('rounds'));
 const overlayFile = /** @type {HTMLInputElement} */ ($('overlay-file'));
 const overlayOpacity = /** @type {HTMLInputElement} */ ($('overlay-opacity'));
 const statusLine = $('status');
+const soundBoxes = {
+  music: /** @type {HTMLInputElement} */ ($('sound-music')),
+  sfx: /** @type {HTMLInputElement} */ ($('sound-sfx')),
+  voice: /** @type {HTMLInputElement} */ ($('sound-voice')),
+};
+const soundVolume = /** @type {HTMLInputElement} */ ($('sound-volume'));
 
 speedSelect.value = String(settings.speed);
 autoPlayBox.checked = settings.autoPlay;
@@ -557,6 +2546,22 @@ oneToOneBox.checked = settings.oneToOne;
 seedInput.value = settings.seed;
 roundsSelect.value = String(settings.rounds);
 overlayOpacity.value = String(settings.overlayOpacity);
+syncSoundControls();
+
+function syncSoundControls() {
+  soundBoxes.music.checked = settings.sound.music;
+  soundBoxes.sfx.checked = settings.sound.sfx;
+  soundBoxes.voice.checked = settings.sound.voice;
+  soundVolume.value = String(Math.round(settings.sound.volume * 100));
+}
+
+/** @param {Partial<import('../audio/engine.js').SoundSettings>} patch */
+function setSound(patch) {
+  audio.setSettings(patch);
+  settings.sound = { ...audio.settings };
+  saveSettings(settings);
+  syncSoundControls();
+}
 
 /** @param {'rendered'|'headless'} mode */
 function setMode(mode) {
@@ -573,6 +2578,7 @@ function syncControls() {
   modeButtons.rendered.setAttribute('aria-pressed', String(mode === 'rendered'));
   modeButtons.headless.setAttribute('aria-pressed', String(mode === 'headless'));
   stage.classList.toggle('dimmed', mode === 'headless');
+  if (mode === 'headless') liveSound.stop();
   pauseButton.textContent = session.gate.paused ? '繼續' : '暫停';
   autoPlayBox.checked = session.autoPlay;
   settings.mode = mode;
@@ -605,6 +2611,10 @@ oneToOneBox.addEventListener('change', () => {
   for (const view of activeViews()) view.setFixedScale(settings.oneToOne ? 1 : null);
   saveSettings(settings);
 });
+for (const key of /** @type {const} */ (['music', 'sfx', 'voice'])) {
+  soundBoxes[key].addEventListener('change', () => setSound({ [key]: soundBoxes[key].checked }));
+}
+soundVolume.addEventListener('input', () => setSound({ volume: Number(soundVolume.value) / 100 }));
 $('new-match').addEventListener('click', () => {
   if (replay) stopReplay({ resume: false });
   const seed = seedInput.value.trim() || randomSeed();
@@ -788,8 +2798,13 @@ async function startReplay(id, { at = null, play = true, rate = 1 } = {}) {
   if (overlayUrl) view.setOverlay({ src: overlayUrl, opacity: settings.overlayOpacity / 100 });
   const player = new ReplayPlayer({ model, view, clock: container.resolve(TOKENS.clock) });
   player.setRate(rate);
-  replay = { id, player, view };
-  player.onChange(syncReplay);
+  liveSound.suspend();
+  const sound = new ReplaySound({ output: audio, cues: replayCues(model), music: replayMusic(model) });
+  replay = { id, player, view, sound };
+  player.onChange((p) => {
+    syncReplay();
+    sound.update(p);
+  });
   player.seek(at ?? model.start);
   if (play) player.play();
   syncReplay();
@@ -800,8 +2815,10 @@ async function startReplay(id, { at = null, play = true, rate = 1 } = {}) {
 function stopReplay({ resume = true } = {}) {
   if (!replay) return;
   replay.player.dispose();
+  replay.sound.dispose();
   replay.view.dispose();
   replay = null;
+  liveSound.resume();
   const live = canvasView();
   if (live) live.canvas.style.visibility = '';
   syncReplay();
@@ -914,6 +2931,22 @@ const api = {
   replayStop: (options) => stopReplay(options),
   /** NDJSON 事件紀錄 */
   getLog: () => eventLog.toNdjson(),
+  /** 聲音：狀態、重播的聲音時間表與最近放過的聲音、開關 */
+  audio: {
+    state: () => audio.state(),
+    unlock: () => audio.unlock(),
+    /** 重播整局的聲音時間表（影片秒數） */
+    cues: () => (replay ? replay.sound.cues.map((c) => ({ ...c })) : null),
+    /** 重播中最近放過的聲音（time = 放的那一刻的影片秒數，at = 時間表上的秒數） */
+    fired: () => (replay ? replay.sound.fired.slice() : null),
+    /** 引擎最近放過的聲音（performance.now 毫秒） */
+    history: () => audio.history.slice(),
+    /** @param {Partial<import('../audio/engine.js').SoundSettings>} patch */
+    set: (patch) => {
+      setSound(patch);
+      return audio.state();
+    },
+  },
 };
 /** @type {any} */ (window).sandbox = api;
 
@@ -7388,6 +9421,8 @@ class CanvasView {
     this.hitListeners = new Set();
     /** @type {Set<PointerListener>} */
     this.hoverListeners = new Set();
+    /** @type {Set<(frame: Frame, events: GameEvent[]) => void>} */
+    this.presentListeners = new Set();
     this.hoverKey = hitKey(null);
     /** @type {{x:number, y:number}|null} 指標在畫布上的邏輯座標 */
     this.pointer = null;
@@ -7432,6 +9467,13 @@ class CanvasView {
     this.cancelAnimation();
     const prev = this.scene;
     this.frame = frame;
+    for (const cb of [...this.presentListeners]) {
+      try {
+        cb(frame, events ?? []);
+      } catch (error) {
+        console.error(error); // 聲音之類的旁支出錯不能讓畫面停住
+      }
+    }
     this.scene = buildScene(frame);
     this.updateHover();
     const canAnimate = this.animate && frame.ui?.mode !== 'headless' && !this.doc.hidden && this.layout != null;
@@ -7487,6 +9529,7 @@ class CanvasView {
     this.canvas.removeEventListener('click', this.handleClick);
     this.hitListeners.clear();
     this.hoverListeners.clear();
+    this.presentListeners.clear();
     this.canvas.remove();
   }
 
@@ -7510,6 +9553,16 @@ class CanvasView {
   onHover(cb) {
     this.hoverListeners.add(cb);
     return () => this.hoverListeners.delete(cb);
+  }
+
+  /**
+   * 每畫一格（present）就通知這一格的畫面資料與事件（聲音由此接上，見 audio/director.js）。
+   * @param {(frame: Frame, events: GameEvent[]) => void} cb
+   * @returns {() => void} 取消訂閱
+   */
+  onPresent(cb) {
+    this.presentListeners.add(cb);
+    return () => this.presentListeners.delete(cb);
   }
 
   // ── 查詢與工具 ────────────────────────────────────────────────────

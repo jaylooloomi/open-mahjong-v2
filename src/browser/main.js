@@ -3,6 +3,9 @@
  * 瀏覽器組裝點（composition root）：建立 DI 容器、註冊兩種模式、接上工具列。
  * 這裡是唯一同時認識 DOM、畫布實作與 Session 的地方。
  */
+import { replayCues, replayMusic } from '../audio/cues.js';
+import { LiveSound, ReplaySound } from '../audio/director.js';
+import { AudioEngine, DEFAULT_SOUND_SETTINGS } from '../audio/engine.js';
 import { SCRIPTS, scriptById } from '../core/scripts/index.js';
 import { buildWall } from '../core/wall.js';
 import { Container } from '../di/container.js';
@@ -29,6 +32,7 @@ const STORAGE_KEY = 'omg-sandbox:settings';
  * @property {string} seed
  * @property {number} rounds
  * @property {number} overlayOpacity
+ * @property {import('../audio/engine.js').SoundSettings} sound
  */
 
 /** @returns {Settings} */
@@ -36,12 +40,12 @@ function loadSettings() {
   /** @type {Settings} */
   const defaults = {
     mode: 'rendered', speed: 1, autoPlay: false, timer: true, oneClick: false, oneToOne: false,
-    seed: randomSeed(), rounds: 4, overlayOpacity: 40,
+    seed: randomSeed(), rounds: 4, overlayOpacity: 40, sound: { ...DEFAULT_SOUND_SETTINGS },
   };
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
     // 模式與代打不沿用：重新整理後一律從有畫面、自己操作開始
-    return { ...defaults, ...saved, mode: defaults.mode, autoPlay: defaults.autoPlay };
+    return { ...defaults, ...saved, sound: { ...defaults.sound, ...saved.sound }, mode: defaults.mode, autoPlay: defaults.autoPlay };
   } catch {
     return defaults;
   }
@@ -81,10 +85,19 @@ function download(name, data, type) {
 
 const settings = loadSettings();
 const stage = $('stage');
-/** 劇本重播中（null = 一般牌局） @type {{id: string, player: ReplayPlayer, view: CanvasView}|null} */
+/** 劇本重播中（null = 一般牌局） @type {{id: string, player: ReplayPlayer, view: CanvasView, sound: ReplaySound}|null} */
 let replay = null;
 /** 疊圖（選的參考圖） @type {string|null} */
 let overlayUrl = null;
+
+// ------------------------------------------------------------ 聲音
+
+/** 音效、配樂（自己合成）與報牌語音；瀏覽器規定第一次點擊或按鍵後才能出聲 */
+const audio = new AudioEngine({ win: window, settings: settings.sound });
+const liveSound = new LiveSound({ output: audio, speed: () => settings.speed });
+const unlockAudio = () => audio.unlock();
+window.addEventListener('pointerdown', unlockAudio, { capture: true });
+window.addEventListener('keydown', unlockAudio, { capture: true });
 
 // ------------------------------------------------------------ DI 組裝
 
@@ -109,6 +122,9 @@ registerRendered(container, {
     });
     view.onHover((hit) => {
       if (!replay) c.resolve(TOKENS.session).handleHover(hit);
+    });
+    view.onPresent((frame, events) => {
+      if (!replay) liveSound.present(frame, events);
     });
     return view;
   },
@@ -141,6 +157,12 @@ const roundsSelect = /** @type {HTMLSelectElement} */ ($('rounds'));
 const overlayFile = /** @type {HTMLInputElement} */ ($('overlay-file'));
 const overlayOpacity = /** @type {HTMLInputElement} */ ($('overlay-opacity'));
 const statusLine = $('status');
+const soundBoxes = {
+  music: /** @type {HTMLInputElement} */ ($('sound-music')),
+  sfx: /** @type {HTMLInputElement} */ ($('sound-sfx')),
+  voice: /** @type {HTMLInputElement} */ ($('sound-voice')),
+};
+const soundVolume = /** @type {HTMLInputElement} */ ($('sound-volume'));
 
 speedSelect.value = String(settings.speed);
 autoPlayBox.checked = settings.autoPlay;
@@ -150,6 +172,22 @@ oneToOneBox.checked = settings.oneToOne;
 seedInput.value = settings.seed;
 roundsSelect.value = String(settings.rounds);
 overlayOpacity.value = String(settings.overlayOpacity);
+syncSoundControls();
+
+function syncSoundControls() {
+  soundBoxes.music.checked = settings.sound.music;
+  soundBoxes.sfx.checked = settings.sound.sfx;
+  soundBoxes.voice.checked = settings.sound.voice;
+  soundVolume.value = String(Math.round(settings.sound.volume * 100));
+}
+
+/** @param {Partial<import('../audio/engine.js').SoundSettings>} patch */
+function setSound(patch) {
+  audio.setSettings(patch);
+  settings.sound = { ...audio.settings };
+  saveSettings(settings);
+  syncSoundControls();
+}
 
 /** @param {'rendered'|'headless'} mode */
 function setMode(mode) {
@@ -166,6 +204,7 @@ function syncControls() {
   modeButtons.rendered.setAttribute('aria-pressed', String(mode === 'rendered'));
   modeButtons.headless.setAttribute('aria-pressed', String(mode === 'headless'));
   stage.classList.toggle('dimmed', mode === 'headless');
+  if (mode === 'headless') liveSound.stop();
   pauseButton.textContent = session.gate.paused ? '繼續' : '暫停';
   autoPlayBox.checked = session.autoPlay;
   settings.mode = mode;
@@ -198,6 +237,10 @@ oneToOneBox.addEventListener('change', () => {
   for (const view of activeViews()) view.setFixedScale(settings.oneToOne ? 1 : null);
   saveSettings(settings);
 });
+for (const key of /** @type {const} */ (['music', 'sfx', 'voice'])) {
+  soundBoxes[key].addEventListener('change', () => setSound({ [key]: soundBoxes[key].checked }));
+}
+soundVolume.addEventListener('input', () => setSound({ volume: Number(soundVolume.value) / 100 }));
 $('new-match').addEventListener('click', () => {
   if (replay) stopReplay({ resume: false });
   const seed = seedInput.value.trim() || randomSeed();
@@ -381,8 +424,13 @@ async function startReplay(id, { at = null, play = true, rate = 1 } = {}) {
   if (overlayUrl) view.setOverlay({ src: overlayUrl, opacity: settings.overlayOpacity / 100 });
   const player = new ReplayPlayer({ model, view, clock: container.resolve(TOKENS.clock) });
   player.setRate(rate);
-  replay = { id, player, view };
-  player.onChange(syncReplay);
+  liveSound.suspend();
+  const sound = new ReplaySound({ output: audio, cues: replayCues(model), music: replayMusic(model) });
+  replay = { id, player, view, sound };
+  player.onChange((p) => {
+    syncReplay();
+    sound.update(p);
+  });
   player.seek(at ?? model.start);
   if (play) player.play();
   syncReplay();
@@ -393,8 +441,10 @@ async function startReplay(id, { at = null, play = true, rate = 1 } = {}) {
 function stopReplay({ resume = true } = {}) {
   if (!replay) return;
   replay.player.dispose();
+  replay.sound.dispose();
   replay.view.dispose();
   replay = null;
+  liveSound.resume();
   const live = canvasView();
   if (live) live.canvas.style.visibility = '';
   syncReplay();
@@ -507,6 +557,22 @@ const api = {
   replayStop: (options) => stopReplay(options),
   /** NDJSON 事件紀錄 */
   getLog: () => eventLog.toNdjson(),
+  /** 聲音：狀態、重播的聲音時間表與最近放過的聲音、開關 */
+  audio: {
+    state: () => audio.state(),
+    unlock: () => audio.unlock(),
+    /** 重播整局的聲音時間表（影片秒數） */
+    cues: () => (replay ? replay.sound.cues.map((c) => ({ ...c })) : null),
+    /** 重播中最近放過的聲音（time = 放的那一刻的影片秒數，at = 時間表上的秒數） */
+    fired: () => (replay ? replay.sound.fired.slice() : null),
+    /** 引擎最近放過的聲音（performance.now 毫秒） */
+    history: () => audio.history.slice(),
+    /** @param {Partial<import('../audio/engine.js').SoundSettings>} patch */
+    set: (patch) => {
+      setSound(patch);
+      return audio.state();
+    },
+  },
 };
 /** @type {any} */ (window).sandbox = api;
 

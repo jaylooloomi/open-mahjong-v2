@@ -20,8 +20,10 @@ const ALLOWED = {
   ai: ['core'],
   runtime: ['core', 'ai'],
   view: ['core'],
+  // 聲音：照牌局事件、重播時間表與開場動畫的時間點出聲（不改牌局狀態，也不碰 DI）
+  audio: ['core', 'runtime', 'view'],
   di: ['core', 'ai', 'runtime', 'view'],
-  browser: ['core', 'ai', 'runtime', 'view', 'di'],
+  browser: ['core', 'ai', 'runtime', 'view', 'di', 'audio'],
   cli: ['core', 'ai', 'runtime', 'view', 'di'],
 };
 
@@ -70,7 +72,7 @@ test('src 底下每個模組都屬於已知的層', () => {
   for (const m of modules) assert.ok(m.layer in ALLOWED, `${m.rel} 不在任何一層`);
 });
 
-test('相依只往允許的方向走：core 只用 core；ai、runtime 不碰畫面與 DI；view 不碰 runtime 與 DI', () => {
+test('相依只往允許的方向走：core 只用 core；ai、runtime 不碰畫面與 DI；view 不碰 runtime 與 DI；audio 不碰 DI', () => {
   const violations = [];
   for (const m of modules) {
     for (const spec of m.imports) {

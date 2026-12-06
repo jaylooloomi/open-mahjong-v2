@@ -72,6 +72,8 @@ export class CanvasView {
     this.hitListeners = new Set();
     /** @type {Set<PointerListener>} */
     this.hoverListeners = new Set();
+    /** @type {Set<(frame: Frame, events: GameEvent[]) => void>} */
+    this.presentListeners = new Set();
     this.hoverKey = hitKey(null);
     /** @type {{x:number, y:number}|null} 指標在畫布上的邏輯座標 */
     this.pointer = null;
@@ -116,6 +118,13 @@ export class CanvasView {
     this.cancelAnimation();
     const prev = this.scene;
     this.frame = frame;
+    for (const cb of [...this.presentListeners]) {
+      try {
+        cb(frame, events ?? []);
+      } catch (error) {
+        console.error(error); // 聲音之類的旁支出錯不能讓畫面停住
+      }
+    }
     this.scene = buildScene(frame);
     this.updateHover();
     const canAnimate = this.animate && frame.ui?.mode !== 'headless' && !this.doc.hidden && this.layout != null;
@@ -171,6 +180,7 @@ export class CanvasView {
     this.canvas.removeEventListener('click', this.handleClick);
     this.hitListeners.clear();
     this.hoverListeners.clear();
+    this.presentListeners.clear();
     this.canvas.remove();
   }
 
@@ -194,6 +204,16 @@ export class CanvasView {
   onHover(cb) {
     this.hoverListeners.add(cb);
     return () => this.hoverListeners.delete(cb);
+  }
+
+  /**
+   * 每畫一格（present）就通知這一格的畫面資料與事件（聲音由此接上，見 audio/director.js）。
+   * @param {(frame: Frame, events: GameEvent[]) => void} cb
+   * @returns {() => void} 取消訂閱
+   */
+  onPresent(cb) {
+    this.presentListeners.add(cb);
+    return () => this.presentListeners.delete(cb);
   }
 
   // ── 查詢與工具 ────────────────────────────────────────────────────
