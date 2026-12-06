@@ -30,6 +30,7 @@ export const ACTION = Object.freeze({
   KONG: 'kong',
   CHOW: 'chow',
   PASS: 'pass',
+  DRAW: 'draw',
 });
 
 /** 快速聊天的固定短句（runtime 依序號送出，畫面列成選單）。 */
@@ -45,16 +46,18 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
  *   {type:'pong'} |
  *   {type:'kong'} |
  *   {type:'chow', base:number} |
- *   {type:'pass'}
+ *   {type:'pass'} |
+ *   {type:'draw'}
  * )} Action
  * discard 的 ready=true 表示打出這張牌同時宣告聽牌。
  * chow 的 base 是順子最小的牌種，例如吃成 345 萬時 base = 2（3m 的牌種）。
  * kong 是槓別人打出的牌（明槓）；concealedKong 暗槓；addedKong 加槓（補槓）。
+ * draw 只在牌局開了 drawStep 時出現：由執行環境決定何時讓下一家摸牌，不會交給 Agent。
  */
 
 /**
  * @typedef {Object} DecisionRequest
- * @property {'turn'|'claim'|'robKong'} kind  turn：自己摸牌或吃碰後；claim：別人打牌後；robKong：別人加槓時可搶槓
+ * @property {'turn'|'claim'|'robKong'|'draw'} kind  turn：自己摸牌或吃碰後；claim：別人打牌後；robKong：別人加槓時可搶槓；draw：等下一家摸牌（drawStep）
  * @property {number} seat
  * @property {Action[]} options               所有合法動作（含 pass，turn 時不含 pass）
  * @property {number|null} tile               claim / robKong 時可取的那張牌 id
@@ -121,7 +124,9 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
  * @property {number} tai               items 合計
  * @property {number} dealerTai         莊家與連莊台（1 + 2×連莊數），莊家有參與的那筆付款才加
  * @property {Payment[]} payments
- * @property {number[]} deltas          四家這局輸贏
+ * @property {number[]} deltas          四家這局輸贏（未扣抽成，四家加總為零）
+ * @property {number} fee               贏家被抽走的金額（rules.feePercent）
+ * @property {number[]} netDeltas       扣掉抽成後的輸贏（畫面上的「幣」）
  * @property {Array<{hand:number[], melds:MeldView[], flowers:number[]}>} revealed  四家亮牌
  */
 
@@ -138,12 +143,14 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
  * @property {string|null} winType
  * @property {number} tai
  * @property {number[]} deltas
+ * @property {number[]} netDeltas
  */
 
 /**
  * @typedef {Object} MatchView
  * @property {string[]} names
  * @property {number[]} scores           本將累計
+ * @property {number[]} netScores        本將累計（扣掉抽成）
  * @property {number} startingChips      起始籌碼（畫面顯示 籌碼 = 起始 + 累計）
  * @property {number} handNumber         第幾局（1 起算）
  * @property {number} roundWind          圈風 0 東..3 北
@@ -176,7 +183,7 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
 /**
  * @typedef {Object} Observation
  * @property {number} viewer            觀看座位；-1 = 旁觀（全部公開）
- * @property {'deal'|'turn'|'claim'|'robKong'|'end'} phase
+ * @property {'deal'|'turn'|'claim'|'robKong'|'draw'|'end'} phase
  * @property {number} turnSeat          目前行動的座位
  * @property {WallView} wall
  * @property {SeatView[]} seats         依座位編號 0..3

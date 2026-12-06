@@ -64,6 +64,7 @@ export const DEFAULT_RULES = Object.freeze({
   allowReady: true,          // 可宣告聽牌
   flowerWins: true,          // 八仙過海、七搶一
   riverBottom: false,        // 河底撈魚
+  feePercent: 0,             // 贏家抽成百分比（參考影片為 15：自摸 3,500 實得 2,975）
   tai: DEFAULT_TAI,
 });
 
@@ -85,12 +86,13 @@ export function createRules(overrides = {}) {
     if (!(key in DEFAULT_TAI)) throw new RangeError(`未知的台數項目：${key}`);
   }
   const rules = { ...DEFAULT_RULES, ...rest, tai: Object.freeze({ ...DEFAULT_TAI, ...(taiOverrides ?? {}) }) };
-  const intFields = ['base', 'perTai', 'startingChips', 'rounds', 'reserveTiles', 'reservePerKong', 'maxDealerStreak', 'endgameClaimLimit'];
+  const intFields = ['base', 'perTai', 'startingChips', 'rounds', 'reserveTiles', 'reservePerKong', 'maxDealerStreak', 'endgameClaimLimit', 'feePercent'];
   for (const field of intFields) {
     const value = /** @type {any} */ (rules)[field];
     if (!Number.isInteger(value) || value < 0) throw new RangeError(`規則 ${field} 必須是非負整數`);
   }
   if (rules.rounds < 1 || rules.rounds > 4) throw new RangeError('rounds 必須介於 1..4');
   if (rules.reserveTiles > 60) throw new RangeError('reserveTiles 過大');
+  if (rules.feePercent > 100) throw new RangeError('feePercent 必須介於 0..100');
   return Object.freeze(rules);
 }

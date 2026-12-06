@@ -114,6 +114,15 @@
       <button type="button" id="new-match">新的一將</button>
     </div>
 
+    <div class="group" role="group" aria-label="劇本重播" title="照抄錄的劇本、依影片時間重播一局（空白鍵播放／暫停，←→ 跳 1 秒，按住 Shift 跳 0.1 秒，Esc 結束）">
+      <span class="label">重播</span>
+      <select id="replay-script" aria-label="劇本"><option value="">—</option></select>
+      <button type="button" id="replay-play" disabled>播放</button>
+      <input type="range" id="replay-seek" min="0" max="1000" value="0" step="1" aria-label="重播時間" disabled>
+      <span class="label" id="replay-time">--</span>
+      <button type="button" id="replay-exit" disabled>結束</button>
+    </div>
+
     <div class="group" title="載入參考截圖疊在畫布上，比對位置與比例（圖片只在本機瀏覽器使用，不會上傳）">
       <span class="label">疊圖</span>
       <input type="file" id="overlay-file" accept="image/*" hidden>

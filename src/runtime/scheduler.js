@@ -17,7 +17,8 @@
  *   claim    有人吃碰槓胡之後
  *   deal     開局發牌後
  *   draw     流局後
- * @typedef {'think'|'claim'|'deal'|'draw'} PaceKind
+ *   drawTile 照劇本打牌時，打出後到下一家摸牌（劇本模式才有摸牌這一步）
+ * @typedef {'think'|'claim'|'deal'|'draw'|'drawTile'} PaceKind
  */
 
 /**
@@ -92,7 +93,7 @@ export class ImmediateScheduler {
 }
 
 /** 停頓毫秒數（1 倍速） */
-export const DEFAULT_PACE_MS = Object.freeze({ think: 650, claim: 450, deal: 700, draw: 600 });
+export const DEFAULT_PACE_MS = Object.freeze({ think: 650, claim: 450, deal: 700, draw: 600, drawTile: 300 });
 
 /** 有畫面：依速度倍率停頓。 */
 export class RealtimeScheduler {

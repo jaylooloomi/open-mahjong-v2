@@ -61,6 +61,10 @@ const CALLOUT_MS = 1500;
  * @property {Record<string, unknown>} [rules]
  * @property {number|null} [startingDealer]   固定起始莊家
  * @property {number[][]} [wallOrders]        固定前幾局的牌序
+ * @property {number[][]} [diceOrders]        固定前幾局開門的骰子
+ * @property {number[]|null} [seatWinds]      固定門風
+ * @property {boolean} [drawStep]             打牌後先停在「等摸牌」
+ * @property {string[]|null} [names]          這一將四家的名字
  */
 
 class Aborted extends Error {
@@ -193,7 +197,7 @@ export class Session {
 
   /**
    * 重新開一將（可換種子、規則，或用固定牌序重現局面）。
-   * @param {{seed?: string, rules?: Record<string, unknown>, scenario?: {startingDealer?: number|null, wallOrders?: number[][]}}} [options]
+   * @param {{seed?: string, rules?: Record<string, unknown>, scenario?: {startingDealer?: number|null, wallOrders?: number[][], diceOrders?: number[][], seatWinds?: number[]|null, drawStep?: boolean, names?: string[]|null}}} [options]
    */
   async newMatch({ seed, rules, scenario } = {}) {
     await this.stop();
@@ -530,6 +534,14 @@ export class Session {
       this.check(signal);
       const requests = hand.pending();
       if (!requests.length) throw new Error(`牌局卡住：階段 ${hand.phase} 沒有待決定的座位`);
+      if (requests[0].kind === 'draw') {
+        // 劇本模式（drawStep）：打出後先停一下，下一家才摸牌；摸牌不用問電腦或玩家
+        await this.pace('drawTile', signal);
+        hand.submit(requests[0].seat, { type: 'draw' });
+        this.auditor?.afterStep(hand);
+        await this.flush(match, signal);
+        continue;
+      }
       const actions = await Promise.all(requests.map((req) => this.decide(match, req, signal)));
       this.check(signal);
       requests.forEach((req, i) => {

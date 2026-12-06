@@ -19,8 +19,11 @@ export class Match {
    * @param {string[]} [options.names]
    * @param {number|null} [options.startingDealer]  省略時依種子抓位
    * @param {number[][]} [options.wallOrders]  指定前幾局的牌牆順序（固定牌序重現局面用，見 wall.js）
+   * @param {number[][]} [options.diceOrders]  指定前幾局開門的骰子
+   * @param {number[]|null} [options.seatWinds]  固定門風（抓位決定，整將不變）；省略時莊家為東
+   * @param {boolean} [options.drawStep]  打牌後先停在「等摸牌」，由執行環境決定何時摸
    */
-  constructor({ rules = createRules(), seed = 'sandbox', names = [...DEFAULT_NAMES], startingDealer = null, wallOrders = [] } = {}) {
+  constructor({ rules = createRules(), seed = 'sandbox', names = [...DEFAULT_NAMES], startingDealer = null, wallOrders = [], diceOrders = [], seatWinds = null, drawStep = false } = {}) {
     this.rules = rules;
     this.seed = String(seed);
     this.names = names.slice(0, 4);
@@ -29,12 +32,17 @@ export class Match {
     }
     this.initialDealer = startingDealer ?? new Rng(`${this.seed}/seating`).int(4);
     this.wallOrders = wallOrders.map((order) => order.slice());
+    this.diceOrders = diceOrders.map((dice) => dice.slice());
+    this.seatWinds = seatWinds ? seatWinds.slice() : null;
+    this.drawStep = !!drawStep;
     this.dealer = this.initialDealer;
     this.dealerStreak = 0;
     this.roundWind = 0;
     this.roundHand = 0;
     this.handNumber = 0;
     this.scores = [0, 0, 0, 0];
+    /** 扣掉抽成後的累計（畫面上的「幣」用這個） */
+    this.netScores = [0, 0, 0, 0];
     /** @type {import('./contracts.js').HistoryEntry[]} */
     this.history = [];
     this.over = false;
@@ -47,7 +55,7 @@ export class Match {
 
   /**
    * 開始下一局。
-   * @param {{wallOrder?: number[]|null}} [options]
+   * @param {{wallOrder?: number[]|null, dice?: number[]|null}} [options]
    */
   startHand(options = {}) {
     if (this.over) throw new Error('這一將已經結束');
@@ -62,6 +70,9 @@ export class Match {
       dealerStreak: this.dealerStreak,
       seed: `${this.seed}/hand-${this.handNumber}`,
       wallOrder: options.wallOrder ?? this.wallOrders[this.handNumber - 1] ?? null,
+      dice: options.dice ?? this.diceOrders[this.handNumber - 1] ?? null,
+      seatWinds: this.seatWinds,
+      drawStep: this.drawStep,
     });
     this.hand.start();
     return this.hand;
@@ -73,7 +84,10 @@ export class Match {
     if (!hand || hand.phase !== 'end' || !hand.result) throw new Error('這一局還沒結束');
     if (this.handFinished) throw new Error('這一局已經結算過');
     const result = hand.result;
-    for (let s = 0; s < 4; s++) this.scores[s] += result.deltas[s];
+    for (let s = 0; s < 4; s++) {
+      this.scores[s] += result.deltas[s];
+      this.netScores[s] += result.netDeltas[s];
+    }
     this.history.push({
       handNumber: this.handNumber,
       roundWind: this.roundWind,
@@ -86,6 +100,7 @@ export class Match {
       winType: result.winType,
       tai: result.tai,
       deltas: result.deltas.slice(),
+      netDeltas: result.netDeltas.slice(),
     });
     this.handFinished = true;
 
@@ -115,6 +130,7 @@ export class Match {
     return {
       names: this.names.slice(),
       scores: this.scores.slice(),
+      netScores: this.netScores.slice(),
       startingChips: this.rules.startingChips,
       handNumber: this.handNumber,
       roundWind: shown.roundWind,
@@ -126,7 +142,7 @@ export class Match {
       roundsTotal: this.rules.rounds,
       over: this.over,
       seed: this.seed,
-      history: this.history.map((h) => ({ ...h, deltas: h.deltas.slice() })),
+      history: this.history.map((h) => ({ ...h, deltas: h.deltas.slice(), netDeltas: h.netDeltas.slice() })),
     };
   }
 

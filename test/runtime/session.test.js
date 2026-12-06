@@ -10,6 +10,8 @@ import { HumanController, HumanSeatAgent } from '../../src/runtime/human.js';
 import { ImmediateScheduler } from '../../src/runtime/scheduler.js';
 import { Session } from '../../src/runtime/session.js';
 import { CHAT_PHRASES } from '../../src/core/contracts.js';
+import { scriptMatchOptions } from '../../src/core/script.js';
+import { VIDEO_HAND1 } from '../../src/core/scripts/video-hand1.js';
 import { FakeClock, waitFor } from './fake-clock.js';
 
 /** 記錄收到幾格畫面的假畫面 */
@@ -52,7 +54,7 @@ function build({ config = {}, withHuman = false, clock = null } = {}) {
     agents[0] = humanAgent;
   }
   session = new Session({
-    createMatch: ({ seed, rules, startingDealer = null, wallOrders = [] }) => new Match({ rules: createRules(rules), seed, startingDealer, wallOrders }),
+    createMatch: ({ seed, rules, ...scenario }) => new Match({ rules: createRules(rules), seed, ...scenario }),
     agents,
     modeProvider: (mode) => ({ view: views[mode], scheduler: schedulers[mode] }),
     eventLog: log,
@@ -267,4 +269,19 @@ test('固定牌序：莊家第一張就自摸，人類看到「自摸」按鈕�
   assert.equal(result.tai, 24, '天胡 24 台');
   await session.stop();
   await running;
+});
+
+test('劇本模式（打出後先等摸牌）：Session 自己摸牌、不拿去問電腦，固定門風，照樣打完一將', async () => {
+  const { session, log } = build({ config: { matchLimit: 1, rules: { rounds: 1 } } });
+  await session.newMatch({ seed: 'script-live', scenario: scriptMatchOptions(VIDEO_HAND1) });
+  const decisions = log.lines.map((l) => JSON.parse(l)).filter((l) => l.t === 'decision');
+  assert.ok(decisions.length > 50);
+  assert.equal(decisions.filter((d) => d.kind === 'draw').length, 0, '摸牌不是決定');
+  const draws = log.lines.map((l) => JSON.parse(l)).filter((l) => l.t === 'event' && l.type === 'draw');
+  assert.ok(draws.length > 20, '照樣有摸牌事件');
+  const { stats } = session.status();
+  assert.equal(stats.matches, 1);
+  assert.equal(stats.totals.reduce((a, b) => a + b, 0), 0);
+  assert.deepEqual(session.match.view().names, VIDEO_HAND1.players.map((p) => p.name));
+  assert.deepEqual(session.match.hand.players.map((p) => p.wind), VIDEO_HAND1.seatWinds, '門風整將固定');
 });

@@ -109,14 +109,26 @@ export class HandEngine {
    * @param {number} [options.dealerStreak]
    * @param {string|number} [options.seed]
    * @param {number[]|null} [options.wallOrder]  指定牌牆順序（索引 0 先摸，補牌從尾端取），測試用
+   * @param {number[]|null} [options.dice]       指定開門的三顆骰子；省略時依種子擲
+   * @param {number[]|null} [options.seatWinds]  固定門風（依座位 0..3）；省略時莊家為東、逆時針南西北
+   * @param {boolean} [options.drawStep]         打牌後沒人吃碰時先停在「等摸牌」，由執行環境決定何時摸（重播、動畫節奏用）
    */
-  constructor({ rules, dealer = 0, roundWind = 0, dealerStreak = 0, seed = 'hand', wallOrder = null }) {
+  constructor({ rules, dealer = 0, roundWind = 0, dealerStreak = 0, seed = 'hand', wallOrder = null, dice = null, seatWinds = null, drawStep = false }) {
     this.rules = rules;
     this.dealer = dealer;
     this.roundWind = roundWind;
     this.dealerStreak = dealerStreak;
     this.seed = String(seed);
-    /** @type {'deal'|'turn'|'claim'|'robKong'|'end'} */
+    this.drawStep = !!drawStep;
+    /** drawStep 時等著摸牌的座位 @type {number|null} */
+    this.pendingDraw = null;
+    if (seatWinds && !(seatWinds.length === 4 && new Set(seatWinds).size === 4 && seatWinds.every((w) => Number.isInteger(w) && w >= 0 && w < 4))) {
+      throw new RangeError('seatWinds 必須是 0..3 各一次');
+    }
+    if (dice && !(dice.length === 3 && dice.every((d) => Number.isInteger(d) && d >= 1 && d <= 6))) {
+      throw new RangeError('dice 必須是三個 1..6 的整數');
+    }
+    /** @type {'deal'|'turn'|'claim'|'robKong'|'draw'|'end'} */
     this.phase = 'deal';
     this.turnSeat = dealer;
     /** @type {GameEvent[]} */
@@ -142,7 +154,7 @@ export class HandEngine {
     /** @type {PlayerState[]} */
     this.players = [0, 1, 2, 3].map((seat) => ({
       seat,
-      wind: (seat - dealer + 4) % 4,
+      wind: seatWinds ? seatWinds[seat] : (seat - dealer + 4) % 4,
       hand: [],
       drawn: null,
       melds: [],
@@ -168,7 +180,7 @@ export class HandEngine {
     }
     this.wall = { tiles, head: 0, tail: tiles.length, kongs: 0 };
     /** 莊家擲的三顆骰子，決定牌牆從哪裡開門（只影響桌上牌牆的畫法，不影響誰拿到哪張牌）。 */
-    this.dice = rollDice(this.seed);
+    this.dice = dice ? dice.slice() : rollDice(this.seed);
     this.wallBreak = wallBreak(dealer, this.dice);
   }
 
@@ -400,6 +412,9 @@ export class HandEngine {
 
   /** 目前需要決定的座位與合法動作 @returns {DecisionRequest[]} */
   pending() {
+    if (this.phase === 'draw' && this.pendingDraw !== null) {
+      return [{ kind: 'draw', seat: this.pendingDraw, options: [{ type: 'draw' }], tile: null, fromSeat: null, forbiddenDiscards: [] }];
+    }
     if (this.phase === 'turn') {
       const req = this.requestFor(/** @type {TurnState} */ (this.turn).seat);
       return req ? [req] : [];
@@ -434,6 +449,13 @@ export class HandEngine {
 
   /** 送出某座位的動作 @param {number} seat @param {Action} action */
   submit(seat, action) {
+    if (this.phase === 'draw') {
+      if (seat !== this.pendingDraw) throw new Error(`現在等座位 ${this.pendingDraw} 摸牌，不是 ${seat}`);
+      if (action?.type !== 'draw') throw new Error(`等摸牌時只能摸牌：${JSON.stringify(action)}`);
+      this.pendingDraw = null;
+      this.beginTurnWithDraw(seat, false);
+      return;
+    }
     if (this.phase === 'turn') {
       const turn = /** @type {TurnState} */ (this.turn);
       if (seat !== turn.seat) throw new Error(`現在輪到座位 ${turn.seat}，不是 ${seat}`);
@@ -504,8 +526,21 @@ export class HandEngine {
       this.phase = 'claim';
       this.window = { kind: 'claim', tile, from: seat, options, decisions: new Map() };
     } else {
-      this.beginTurnWithDraw((seat + 1) % 4, false);
+      this.nextDraw((seat + 1) % 4);
     }
+  }
+
+  /**
+   * 沒有人吃碰，輪到下一家摸牌。drawStep 時先停在 draw 階段，等執行環境送出 {type:'draw'}。
+   * @private @param {number} seat
+   */
+  nextDraw(seat) {
+    if (!this.drawStep) {
+      this.beginTurnWithDraw(seat, false);
+      return;
+    }
+    this.phase = 'draw';
+    this.pendingDraw = seat;
   }
 
   /** @private @param {number} tile @param {number} from */
@@ -586,7 +621,7 @@ export class HandEngine {
     const chowSeat = (from + 1) % 4;
     const chow = decisions.get(chowSeat);
     if (chow && chow.type === 'chow') return this.applyChow(chowSeat, from, tile, chow.base);
-    this.beginTurnWithDraw((from + 1) % 4, false);
+    this.nextDraw((from + 1) % 4);
   }
 
   /** @private @param {number} from @param {number} tile */
@@ -824,8 +859,11 @@ export class HandEngine {
       deltas[pay.from] -= pay.amount;
       deltas[pay.to] += pay.amount;
     }
+    const fee = Math.round((Math.max(0, deltas[winner]) * this.rules.feePercent) / 100);
+    const netDeltas = deltas.slice();
+    netDeltas[winner] -= fee;
     this.result = {
-      type: 'win', winner, winType, loser, tile, items: score.items, tai: score.tai, dealerTai, payments, deltas,
+      type: 'win', winner, winType, loser, tile, items: score.items, tai: score.tai, dealerTai, payments, deltas, fee, netDeltas,
       revealed: this.revealAll(winner, winType === 'ron' || winType === 'robKong' ? tile : null),
     };
     this.phase = 'end';
@@ -839,7 +877,7 @@ export class HandEngine {
   endExhaustive() {
     this.result = {
       type: 'draw', winner: null, winType: null, loser: null, tile: null, items: [], tai: 0,
-      dealerTai: dealerTaiFor(this.rules, this.dealerStreak), payments: [], deltas: [0, 0, 0, 0],
+      dealerTai: dealerTaiFor(this.rules, this.dealerStreak), payments: [], deltas: [0, 0, 0, 0], fee: 0, netDeltas: [0, 0, 0, 0],
       revealed: this.revealAll(null, null),
     };
     this.phase = 'end';

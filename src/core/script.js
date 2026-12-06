@@ -1,0 +1,211 @@
+// @ts-check
+/**
+ * 劇本：把一局牌（例如從參考影片逐格抄下來的）寫成資料，讓引擎照著走、讓重播照時間走。
+ *
+ * 劇本內容（見 src/core/scripts/）：
+ *   - 座位資料、固定門風、莊家、圈風、開門骰子
+ *   - 配牌（依發牌順序）、從牌頭依序摸到的牌、從牌尾依序補到的牌 → buildWall 排出整副牌牆
+ *   - 時間軸 steps：[秒, 座位, 動作, 參數]
+ *       draw          摸牌（參數 = 預期摸到的牌，補花時依序列出，例如 'f2 f3 3p'）
+ *       discard       打牌（參數 = 牌）；discardReady 打牌並宣告聽牌
+ *       pong / kong / chow（參數 = 順子最小那張）/ ron / pass   對別人打出的牌
+ *       tsumo / concealedKong / addedKong（參數 = 牌）
+ *       cancel        只影響畫面：玩家按「取消」收起提示列（之後再出牌）
+ *   - 預期結果（測試比對用）
+ *
+ * 這裡只有純函式與資料，不等時間；照時間走由 runtime 的重播負責。
+ */
+import { buildWall } from './wall.js';
+import { kindFromLabel, kindOf, parseKinds } from './tiles.js';
+
+/** @typedef {import('./contracts.js').Action} Action */
+/** @typedef {import('./contracts.js').DecisionRequest} DecisionRequest */
+
+/** 引擎動作（cancel 只影響畫面，不送進引擎） */
+export const ENGINE_VERBS = Object.freeze(['draw', 'discard', 'discardReady', 'pong', 'chow', 'kong', 'ron', 'pass', 'tsumo', 'concealedKong', 'addedKong']);
+const CLAIM_VERBS = new Set(['pong', 'chow', 'kong', 'ron', 'pass']);
+const TURN_VERBS = new Set(['discard', 'discardReady', 'tsumo', 'concealedKong', 'addedKong']);
+
+/**
+ * @typedef {Object} ScriptStep
+ * @property {number} t        影片時間（秒）
+ * @property {number} seat
+ * @property {string} verb
+ * @property {string} arg
+ * @property {number} index    在時間軸的序號
+ */
+
+/**
+ * @typedef {Object} HandScript
+ * @property {string} id
+ * @property {number} dealer
+ * @property {number} [roundWind]
+ * @property {number[]} seatWinds
+ * @property {number[]} dice
+ * @property {string[]} hands
+ * @property {string} draws
+ * @property {string} back
+ * @property {Record<string, unknown>} [rules]
+ * @property {Array<{name:string}>} players
+ * @property {number} dealAt
+ * @property {Array<[number, number, string, string?]>} steps
+ */
+
+/**
+ * 時間軸整理成物件並檢查格式。
+ * @param {HandScript} script
+ * @returns {ScriptStep[]}
+ */
+export function scriptSteps(script) {
+  let last = -Infinity;
+  return script.steps.map(([t, seat, verb, arg = ''], index) => {
+    if (!(t >= last)) throw new RangeError(`劇本第 ${index} 步時間倒退：${t}`);
+    last = t;
+    if (!Number.isInteger(seat) || seat < 0 || seat > 3) throw new RangeError(`劇本第 ${index} 步座位錯誤`);
+    if (verb !== 'cancel' && !ENGINE_VERBS.includes(verb)) throw new RangeError(`劇本第 ${index} 步動作未知：${verb}`);
+    if (arg) parseKinds(arg);
+    return { t, seat, verb, arg, index };
+  });
+}
+
+/**
+ * 依劇本開一將需要的參數（交給 Match / Session.newMatch 的 scenario）。
+ * @param {HandScript} script
+ */
+export function scriptMatchOptions(script) {
+  return {
+    startingDealer: script.dealer,
+    wallOrders: [buildWall({ dealer: script.dealer, hands: script.hands, draws: script.draws, back: script.back, seed: script.id })],
+    diceOrders: [script.dice.slice()],
+    seatWinds: script.seatWinds.slice(),
+    drawStep: true,
+    names: script.players.map((p) => p.name),
+  };
+}
+
+/**
+ * 把一步劇本換成引擎動作；找不到對應的合法動作時丟出錯誤（劇本與牌局對不上）。
+ * @param {ScriptStep} step
+ * @param {DecisionRequest} req
+ * @param {number|null} [drawn]  那家剛摸的牌（同種牌優先打這張，摸打）
+ * @returns {Action}
+ */
+export function stepAction(step, req, drawn = null) {
+  const fail = () => new Error(`劇本第 ${step.index} 步（${step.t}s 座位${step.seat} ${step.verb} ${step.arg}）在牌局裡不合法`);
+  const options = req.options;
+  switch (step.verb) {
+    case 'draw': {
+      const option = options.find((o) => o.type === 'draw');
+      if (!option) throw fail();
+      return option;
+    }
+    case 'discard':
+    case 'discardReady': {
+      const kind = kindFromLabel(step.arg);
+      const ready = step.verb === 'discardReady';
+      const legal = options.filter((o) => o.type === 'discard' && kindOf(o.tile) === kind && !!o.ready === ready);
+      if (!legal.length) throw fail();
+      return legal.find((o) => /** @type {{tile:number}} */ (o).tile === drawn) ?? legal[0];
+    }
+    case 'chow': {
+      const base = kindFromLabel(step.arg);
+      const option = options.find((o) => o.type === 'chow' && o.base === base);
+      if (!option) throw fail();
+      return option;
+    }
+    case 'concealedKong':
+    case 'addedKong': {
+      const kind = kindFromLabel(step.arg);
+      const option = options.find((o) => o.type === step.verb && /** @type {{kind:number}} */ (o).kind === kind);
+      if (!option) throw fail();
+      return option;
+    }
+    default: {
+      const option = options.find((o) => o.type === step.verb);
+      if (!option) throw fail();
+      return option;
+    }
+  }
+}
+
+/**
+ * 依序把引擎的請求對到劇本。每一批請求（同一時間要決定的座位）交給 resolve：
+ *   - 摸牌、自己的回合：下一步劇本必須是那家的對應動作
+ *   - 別人打牌後（吃碰胡）：劇本接下來寫到的那家照寫的做；沒寫到的座位視為放棄，
+ *     放棄的時間 = 下一個不屬於這次吃碰的步驟的時間（影片裡下一家開始摸牌的那一刻）
+ */
+export class ScriptCursor {
+  /** @param {HandScript} script */
+  constructor(script) {
+    this.script = script;
+    this.steps = scriptSteps(script);
+    /** 下一步引擎動作的序號 */
+    this.position = 0;
+  }
+
+  /** 還沒走到的引擎動作 @returns {ScriptStep[]} */
+  remaining() {
+    return this.steps.slice(this.position).filter((s) => s.verb !== 'cancel');
+  }
+
+  /** @private @returns {ScriptStep|null} */
+  peek() {
+    while (this.position < this.steps.length && this.steps[this.position].verb === 'cancel') this.position++;
+    return this.steps[this.position] ?? null;
+  }
+
+  /** 劇本是否已經走完 */
+  get done() {
+    return this.peek() === null;
+  }
+
+  /**
+   * @param {DecisionRequest[]} requests
+   * @param {(seat: number) => number|null} [drawnOf]  各家剛摸的牌（摸打優先）
+   * @returns {Array<{seat:number, action:Action, at:number, step:ScriptStep|null}>}
+   */
+  resolve(requests, drawnOf = () => null) {
+    if (!requests.length) return [];
+    const first = this.peek();
+    if (!first) throw new Error(`劇本已經走完，牌局卻還在等座位 ${requests.map((r) => r.seat).join(',')}`);
+    const kind = requests[0].kind;
+    if (kind === 'draw' || kind === 'turn') {
+      const req = requests[0];
+      const verbOk = kind === 'draw' ? first.verb === 'draw' : TURN_VERBS.has(first.verb);
+      if (first.seat !== req.seat || !verbOk) {
+        throw new Error(`劇本第 ${first.index} 步是座位${first.seat} ${first.verb}，牌局卻輪到座位${req.seat}（${kind}）`);
+      }
+      this.position = first.index + 1;
+      return [{ seat: req.seat, action: stepAction(first, req, drawnOf(req.seat)), at: first.t, step: first }];
+    }
+    // 吃碰胡、搶槓：收集緊接著的吃碰步驟
+    /** @type {ScriptStep[]} */
+    const claims = [];
+    let i = first.index;
+    for (; i < this.steps.length; i++) {
+      const s = this.steps[i];
+      if (s.verb === 'cancel') continue;
+      if (!CLAIM_VERBS.has(s.verb) || !requests.some((r) => r.seat === s.seat) || claims.some((c) => c.seat === s.seat)) break;
+      claims.push(s);
+    }
+    const after = this.steps.slice(i).find((s) => s.verb !== 'cancel') ?? null;
+    const passAt = claims.length ? Math.max(...claims.map((c) => c.t)) : (after ? after.t : first.t);
+    const out = requests.map((req) => {
+      const step = claims.find((c) => c.seat === req.seat) ?? null;
+      if (step) return { seat: req.seat, action: stepAction(step, req), at: step.t, step };
+      const pass = req.options.find((o) => o.type === 'pass');
+      if (!pass) throw new Error(`座位${req.seat} 不能放棄，劇本卻沒寫它的動作`);
+      return { seat: req.seat, action: pass, at: passAt, step: null };
+    });
+    if (claims.length) this.position = claims[claims.length - 1].index + 1;
+    return out;
+  }
+}
+
+/**
+ * 劇本裡「玩家按取消收起提示列」的時間點（重播時由畫面那一側照時間按）。
+ * @param {HandScript} script @param {number} seat
+ */
+export function cancelTimes(script, seat) {
+  return scriptSteps(script).filter((s) => s.verb === 'cancel' && s.seat === seat).map((s) => s.t);
+}

@@ -3,10 +3,12 @@
  * 瀏覽器組裝點（composition root）：建立 DI 容器、註冊兩種模式、接上工具列。
  * 這裡是唯一同時認識 DOM、畫布實作與 Session 的地方。
  */
+import { SCRIPTS, scriptById } from '../core/scripts/index.js';
 import { buildWall } from '../core/wall.js';
 import { Container } from '../di/container.js';
 import { registerCore, registerHeadless, registerRendered } from '../di/profiles.js';
 import { TOKENS, viewToken } from '../di/tokens.js';
+import { ReplayModel, ReplayPlayer } from '../runtime/replay.js';
 import { CanvasView } from '../view/canvas-view.js';
 import { buildScene, groundTruth } from '../view/scene.js';
 
@@ -79,6 +81,10 @@ function download(name, data, type) {
 
 const settings = loadSettings();
 const stage = $('stage');
+/** 劇本重播中（null = 一般牌局） @type {{id: string, player: ReplayPlayer, view: CanvasView}|null} */
+let replay = null;
+/** 疊圖（選的參考圖） @type {string|null} */
+let overlayUrl = null;
 
 // ------------------------------------------------------------ DI 組裝
 
@@ -98,8 +104,12 @@ registerRendered(container, {
   // 第一次進入有畫面模式時才建立畫布
   createView: (c) => {
     const view = new CanvasView({ container: stage, fixedScale: settings.oneToOne ? 1 : null });
-    view.onHit((hit) => c.resolve(TOKENS.session).handleHit(hit));
-    view.onHover((hit) => c.resolve(TOKENS.session).handleHover(hit));
+    view.onHit((hit) => {
+      if (!replay) c.resolve(TOKENS.session).handleHit(hit);
+    });
+    view.onHover((hit) => {
+      if (!replay) c.resolve(TOKENS.session).handleHover(hit);
+    });
     return view;
   },
 });
@@ -143,6 +153,7 @@ overlayOpacity.value = String(settings.overlayOpacity);
 
 /** @param {'rendered'|'headless'} mode */
 function setMode(mode) {
+  if (replay) stopReplay({ resume: true });
   try {
     session.setMode(mode);
   } catch (error) {
@@ -184,10 +195,11 @@ oneClickBox.addEventListener('change', () => {
 });
 oneToOneBox.addEventListener('change', () => {
   settings.oneToOne = oneToOneBox.checked;
-  canvasView()?.setFixedScale(settings.oneToOne ? 1 : null);
+  for (const view of activeViews()) view.setFixedScale(settings.oneToOne ? 1 : null);
   saveSettings(settings);
 });
 $('new-match').addEventListener('click', () => {
+  if (replay) stopReplay({ resume: false });
   const seed = seedInput.value.trim() || randomSeed();
   seedInput.value = seed;
   settings.seed = seed;
@@ -200,23 +212,21 @@ seedInput.addEventListener('keydown', (event) => {
 });
 
 $('overlay-pick').addEventListener('click', () => overlayFile.click());
-/** @type {string|null} */
-let overlayUrl = null;
 overlayFile.addEventListener('change', () => {
   const file = overlayFile.files?.[0];
   if (!file) return;
   if (overlayUrl) URL.revokeObjectURL(overlayUrl);
   overlayUrl = URL.createObjectURL(file);
-  canvasView()?.setOverlay({ src: overlayUrl, opacity: Number(overlayOpacity.value) / 100 });
+  for (const view of activeViews()) view.setOverlay({ src: overlayUrl, opacity: Number(overlayOpacity.value) / 100 });
   overlayFile.value = '';
 });
 overlayOpacity.addEventListener('input', () => {
   settings.overlayOpacity = Number(overlayOpacity.value);
   saveSettings(settings);
-  if (overlayUrl) canvasView()?.setOverlay({ src: overlayUrl, opacity: settings.overlayOpacity / 100 });
+  if (overlayUrl) for (const view of activeViews()) view.setOverlay({ src: overlayUrl, opacity: settings.overlayOpacity / 100 });
 });
 $('overlay-clear').addEventListener('click', () => {
-  canvasView()?.setOverlay(null);
+  for (const view of activeViews()) view.setOverlay(null);
   if (overlayUrl) URL.revokeObjectURL(overlayUrl);
   overlayUrl = null;
 });
@@ -225,7 +235,7 @@ $('download-log').addEventListener('click', () => {
   download(`omg-sandbox-${session.config.seed}.ndjson`, eventLog.toNdjson(), 'application/x-ndjson');
 });
 $('capture').addEventListener('click', async () => {
-  const view = canvasView();
+  const view = replay?.view ?? canvasView();
   if (!view) return alert('目前沒有畫面可以擷取（請先切到有畫面模式）');
   const blob = await view.captureFrame();
   download(`omg-sandbox-${session.config.seed}-${Date.now()}.png`, blob, 'image/png');
@@ -240,6 +250,16 @@ document.addEventListener('keydown', (event) => {
   const target = /** @type {HTMLElement} */ (event.target);
   if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (replay) {
+    const step = event.shiftKey ? 0.1 : 1;
+    if (event.key === ' ') replay.player.toggle();
+    else if (event.key === 'ArrowLeft') replay.player.seek(replay.player.time - step);
+    else if (event.key === 'ArrowRight') replay.player.seek(replay.player.time + step);
+    else if (event.key === 'Escape') stopReplay({ resume: true });
+    else return;
+    event.preventDefault();
+    return;
+  }
   if (event.key === 'h' || event.key === 'H') setMode(session.mode === 'rendered' ? 'headless' : 'rendered');
   else if (event.key === 'p' || event.key === 'P') session.togglePause();
   else if (event.key === '.') session.step();
@@ -302,6 +322,100 @@ session.onChange((type) => {
 });
 setInterval(renderStatus, 250);
 
+// ------------------------------------------------------------ 劇本重播
+
+const replaySelect = /** @type {HTMLSelectElement} */ ($('replay-script'));
+const replayPlay = /** @type {HTMLButtonElement} */ ($('replay-play'));
+const replaySeek = /** @type {HTMLInputElement} */ ($('replay-seek'));
+const replayTime = $('replay-time');
+const replayExit = /** @type {HTMLButtonElement} */ ($('replay-exit'));
+for (const script of Object.values(SCRIPTS)) {
+  const option = document.createElement('option');
+  option.value = script.id;
+  option.textContent = script.title;
+  replaySelect.append(option);
+}
+
+/** 目前在畫面上的畫布（一般牌局的，加上重播中的） @returns {CanvasView[]} */
+function activeViews() {
+  return /** @type {CanvasView[]} */ ([canvasView(), replay?.view].filter((v) => v != null));
+}
+
+/** @param {number} t */
+const clockText = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+
+function syncReplay() {
+  const active = replay !== null;
+  replayPlay.disabled = !active;
+  replaySeek.disabled = !active;
+  replayExit.disabled = !active;
+  stage.classList.toggle('replaying', active);
+  if (!replay) {
+    replaySelect.value = '';
+    replayPlay.textContent = '播放';
+    replayTime.textContent = '--';
+    return;
+  }
+  const { player, id } = replay;
+  replaySelect.value = id;
+  replayPlay.textContent = player.playing ? '暫停' : '播放';
+  if (document.activeElement !== replaySeek) {
+    replaySeek.value = String(Math.round(((player.time - player.start) / (player.end - player.start)) * 1000));
+  }
+  replayTime.textContent = `${clockText(player.time)} / ${clockText(player.end)}`;
+}
+
+/**
+ * 開始重播劇本（一般牌局先停下來，結束重播後可以接著打）。
+ * @param {string} id
+ * @param {{at?: number|null, play?: boolean, rate?: number}} [options]
+ */
+async function startReplay(id, { at = null, play = true, rate = 1 } = {}) {
+  const model = new ReplayModel(scriptById(id));
+  if (replay) stopReplay({ resume: false });
+  await session.stop();
+  if (session.mode !== 'rendered') session.setMode('rendered');
+  const live = canvasView();
+  if (live) live.canvas.style.visibility = 'hidden';
+  const view = new CanvasView({ container: stage, fixedScale: settings.oneToOne ? 1 : null, animate: false });
+  if (overlayUrl) view.setOverlay({ src: overlayUrl, opacity: settings.overlayOpacity / 100 });
+  const player = new ReplayPlayer({ model, view, clock: container.resolve(TOKENS.clock) });
+  player.setRate(rate);
+  replay = { id, player, view };
+  player.onChange(syncReplay);
+  player.seek(at ?? model.start);
+  if (play) player.play();
+  syncReplay();
+  return player;
+}
+
+/** @param {{resume?: boolean}} [options] resume：接著打原本的牌局 */
+function stopReplay({ resume = true } = {}) {
+  if (!replay) return;
+  replay.player.dispose();
+  replay.view.dispose();
+  replay = null;
+  const live = canvasView();
+  if (live) live.canvas.style.visibility = '';
+  syncReplay();
+  if (resume) {
+    void session.start().catch((error) => console.error(error));
+    session.refresh();
+  }
+}
+
+replaySelect.addEventListener('change', () => {
+  if (replaySelect.value) void startReplay(replaySelect.value);
+  else stopReplay({ resume: true });
+});
+replayPlay.addEventListener('click', () => replay?.player.toggle());
+replayExit.addEventListener('click', () => stopReplay({ resume: true }));
+replaySeek.addEventListener('input', () => {
+  if (!replay) return;
+  const { player } = replay;
+  player.seek(player.start + (Number(replaySeek.value) / 1000) * (player.end - player.start));
+});
+
 // ------------------------------------------------------------ 給外部程式的 API
 
 const api = {
@@ -313,6 +427,7 @@ const api = {
   },
   /** 目前畫面每個元素的類型、內容與邏輯座標（1150×720 座標系） */
   getGroundTruth() {
+    if (replay) return replay.view.groundTruth();
     const frame = session.frame();
     return frame ? groundTruth(buildScene(frame)) : null;
   },
@@ -343,7 +458,53 @@ const api = {
   /** @param {boolean} on */
   setAutoPlay: (on) => session.setAutoPlay(on),
   /** 目前畫面的 PNG（Blob） */
-  captureFrame: () => canvasView()?.captureFrame() ?? null,
+  captureFrame: () => (replay?.view ?? canvasView())?.captureFrame() ?? null,
+  /** 可以重播的劇本 */
+  scripts: () => Object.values(SCRIPTS).map((s) => ({ id: s.id, title: s.title, start: s.source?.start ?? s.dealAt, end: s.source?.end ?? null })),
+  /**
+   * 照影片時間重播劇本，例如 sandbox.replay('video-hand1', {at: 44, play: false})。
+   * @param {string} [id] @param {{at?: number|null, play?: boolean, rate?: number}} [options]
+   */
+  replay: async (id = 'video-hand1', options = {}) => {
+    await startReplay(id, options);
+    return api.replayState();
+  },
+  /** 重播狀態（沒有在重播時為 null） */
+  replayState: () => (replay
+    ? { id: replay.id, time: replay.player.time, playing: replay.player.playing, rate: replay.player.rate, start: replay.player.start, end: replay.player.end }
+    : null),
+  /** @param {number} t 跳到影片第 t 秒 */
+  replaySeek: (t) => {
+    replay?.player.seek(t);
+    return api.replayState();
+  },
+  replayPlay: () => {
+    replay?.player.play();
+    return api.replayState();
+  },
+  replayPause: () => {
+    replay?.player.pause();
+    return api.replayState();
+  },
+  /** @param {number} rate */
+  replayRate: (rate) => {
+    replay?.player.setRate(rate);
+    return api.replayState();
+  },
+  /** 第 t 秒的畫面資料（不必先跳過去） @param {number} t */
+  replayFrame: (t) => (replay ? replay.player.model.frameAt(t) : null),
+  /**
+   * 暫停、跳到第 t 秒，回傳那一格的 PNG（data URL）；比對工具逐格截圖用。
+   * @param {number} t @param {{scale?: number}} [options]
+   */
+  replayCapture: (t, { scale = 1 } = {}) => {
+    if (!replay) return null;
+    replay.player.pause();
+    replay.player.seek(t);
+    return replay.view.captureDataURL({ scale });
+  },
+  /** @param {{resume?: boolean}} [options] */
+  replayStop: (options) => stopReplay(options),
   /** NDJSON 事件紀錄 */
   getLog: () => eventLog.toNdjson(),
 };
