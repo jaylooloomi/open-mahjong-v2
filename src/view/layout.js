@@ -65,8 +65,8 @@ export const MELD = Object.freeze({
   starts: Object.freeze([12, 204, 396, 588, 780]),
   tileW: 56,
   pitch: 57,
-  top: 587,
-  h: 79, // 587..666，下緣 10 px 牌背色
+  top: 584,
+  h: 82, // 584..666（量自參考影片 47 秒），下緣 10 px 牌背色、往上 12 px 淺灰前緣
   edge: 10,
   raisedTop: 556, // 槓的第四張疊在中間那張上
   raisedH: 86,
@@ -114,7 +114,7 @@ export function opponentFlowerRect(/** @type {number} */ position, /** @type {nu
 
 // ── 牌河 ────────────────────────────────────────────────────────────
 /** 四家牌河的牌（參考影片：35×51，牌底 10）。 */
-export const RIVER = Object.freeze({ tileW: 35, tileH: 51, edge: 10 });
+export const RIVER = Object.freeze({ tileW: 35, tileH: 51, edge: 8 });
 
 /**
  * 依畫面位置排列：下、右、上、左。位置量自參考影片（每張 35×51、間距 36）：

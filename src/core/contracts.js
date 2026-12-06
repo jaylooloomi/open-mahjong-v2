@@ -228,6 +228,7 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
  * @property {{stage:'seatDraw'|'info'|'deal', rel:number, dealt:number, counter:number|null}|null} [intro]  開場：抓位、玩家資訊、配牌（rel 從配牌完成起算，dealt = 配了幾輪，counter = 剩餘張數滑入進度）
  * @property {{seat:number, kinds:string[], age:number, left:number}|null} [stickers]  某家傳的貼圖（三張一組直排）
  * @property {'ready'|'lateReady'} [readyStyle]  聽的提示列：ready = 整列附說明，lateReady = 補聽／補槓
+ * @property {boolean} [handIdle]  手牌要不要蓋灰（不給就照「是不是你的回合」決定；重播在你出牌前一刻先變灰）
  * @property {{id:string, players:Array<Record<string, unknown>>, seatDraw:Record<string, unknown>|null, reward?:number}} [replay]  劇本的玩家資料（reward：結算面板的牌局獎勵張數）
  */
 

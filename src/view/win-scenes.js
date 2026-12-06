@@ -5,7 +5,7 @@
  *   winText    0.3–1.9 秒 綠色「自摸」大字（直排 → 橫排 →「自摸！」），一隻手把胡的那張牌拿起來；
  *                          0.6 秒起你的手牌換成整排（副露、手牌、隔開的胡牌）
  *   winPush    1.9–2.5 秒 畫面更暗，雙手把整排牌推倒
- *   winCutIn   2.5–5.05 秒 綠色橫幅過場：名字緞帶、金色「自摸」、整排牌往上跳；白光一閃後贏家人物出現
+ *   winCutIn   2.5–5.05 秒 綠色橫幅過場：名字緞帶、金色「自摸」、推倒的整排牌一高一低；白光一閃後贏家人物出現
  *   settlement 5.05–7.6 秒 紅底結算面板：戰力往上數、輸家的幣飛向贏家
  *   reveal     7.6 秒起    全開看牌
  * 時間由 ui.winSequence（{stage, stageAge}）帶進來；人物、元寶與手是本沙盒自己畫的，只對齊位置與大小。
@@ -108,8 +108,14 @@ function profileOf(b, seat) {
 /** 「自摸」大字之後你的整排牌（影片 98.8 秒：白 35、六萬 229、胡的 4 條 1000；每張 57×82） */
 export const WIN_ROW = Object.freeze({ x: 35, y: 583, w: 57, h: 82, edge: 14, pitch: 57, gap: 23, winGap: 30 });
 
-/** 過場時往上跳的整排（影片 100.8 秒：白 22、六萬 227、4 條 1065；每張 63 寬） */
-const CUT_IN_ROW = Object.freeze({ x: 22, y: 572, w: 62, h: 100, edge: 15, pitch: 63, gap: 16, winGap: 19 });
+/**
+ * 過場時推倒的整排（影片 100.8 秒：白 22、六萬 227、4 條 1065；每張 63 寬）。
+ * 副露的頂緣 570；手牌依序往下錯開 drops（量自影片 101.5 秒），胡的那張往下 winDrop。
+ */
+const CUT_IN_ROW = Object.freeze({
+  x: 22, y: 570, w: 62, h: 100, edge: 15, pitch: 63, gap: 16, winGap: 19,
+  drops: Object.freeze([9, 0, 12, 6, 12, 6, 12, 6, 12, 9, 0, 12, 6]), winDrop: 12,
+});
 
 /** 這一刻你的手牌要不要換成整排 @param {Record<string, any>} ui */
 export function winRowActive(ui) {
@@ -312,14 +318,16 @@ export function winOverlay(b) {
       const item = goldWord(b, x, 383 + 32 * k, ch, size, 0.55 + 0.45 * k);
       if (i === 0) item.gt = { type: 'cutInText', label: word, area: 'win', seat: winner, index: 0 };
     });
-    // 整排牌往上跳
+    // 推倒後的整排牌：副露排齊，手牌一張高一張低（影片 100.6–102.75 秒整排不動），出現時往上移 3 px 定位
     const viewer = b.viewer < 0 ? 0 : b.viewer;
     const set = revealedSet(result, viewer);
     if (set) {
       const G = CUT_IN_ROW;
+      const settle = 3 * (1 - clamp01(t / 0.4));
+      let k = 0;
       rowSlots(set, G).forEach((s, i) => {
-        const hop = -9 * Math.abs(Math.sin(Math.PI * (t * 1.6 - i * 0.07)));
-        b.tile({ x: G.x + s.at, y: G.y + hop - (s.raised ? 16 : 0), w: G.w, h: G.h }, s.id, 'flat', { edge: G.edge, area: 'cutInRow', seat: viewer, index: i });
+        const drop = s.group === 'meld' ? 0 : s.group === 'win' ? G.winDrop : G.drops[k++ % G.drops.length];
+        b.tile({ x: G.x + s.at, y: G.y + drop + settle - (s.raised ? 16 : 0), w: G.w, h: G.h }, s.id, 'flat', { edge: G.edge, area: 'cutInRow', seat: viewer, index: i });
       });
     }
     disclaimer(b);

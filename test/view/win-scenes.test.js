@@ -41,7 +41,7 @@ test('自摸大字：直排 → 橫排 → 「自摸！」；98.6 秒起你的�
   assert.deepEqual(lifted.map((g) => [g.label, g.bounds]), [['4s', [541, 541, 66, 93]]]);
 });
 
-test('推倒：17 張躺平；過場：橫幅、名字緞帶、金色自摸、整排往上跳', () => {
+test('推倒：17 張躺平；過場：橫幅、名字緞帶、金色自摸、整排一高一低', () => {
   assert.equal(truthAt(99.9).find((g) => g.type === 'pushRow')?.label, '17');
   const cut = truthAt(100.8);
   assert.deepEqual(cut.find((g) => g.type === 'banner')?.bounds, [0, 308, 1150, 164]);
@@ -49,6 +49,10 @@ test('推倒：17 張躺平；過場：橫幅、名字緞帶、金色自摸、�
   assert.ok(cut.some((g) => g.type === 'cutInText' && g.label === '自摸'));
   const row = cut.filter((g) => g.type === 'tile' && g.area === 'cutInRow');
   assert.deepEqual(row.map((g) => g.bounds[0]), [22, 85, 148, ...Array.from({ length: 13 }, (_, i) => 227 + 63 * i), 1065]);
+  // 影片 100.6–102.75 秒整排不動：副露頂緣 570，手牌一張高一張低
+  const tops = truthAt(101.5).filter((g) => g.type === 'tile' && g.area === 'cutInRow').map((g) => g.bounds[1]);
+  assert.deepEqual(tops, [570, 570, 570, 579, 570, 582, 576, 582, 576, 582, 576, 582, 579, 570, 582, 576, 582]);
+  assert.deepEqual(truthAt(102.7).filter((g) => g.type === 'tile' && g.area === 'cutInRow').map((g) => g.bounds[1]), tops);
 });
 
 test('按下自摸後頂列只剩訊號、場次、剩餘牌數；整排牌出現後「聽」標記收起', () => {

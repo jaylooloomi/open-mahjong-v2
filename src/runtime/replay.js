@@ -28,6 +28,7 @@ import { HumanController, idleHumanUi } from './human.js';
 export const REPLAY_TIMING = Object.freeze({
   turnSeconds: 5,        // 四家出牌倒數
   popSeconds: 0.3,       // 出牌放大圈停留
+  tapLead: 0.1,          // 你點了要打的牌：出牌前約 0.1 秒手牌就先變灰（影片 29.2、45.85）
   calloutSeconds: 1.3,   // 吃碰槓聽的金字
   winGrab: 0.3,          // 自摸：按下後的綠光（影片 97.7–98.0）
   winText: 1.6,          // 自摸：「自摸」大字與拿牌（98.0–99.6）
@@ -198,6 +199,16 @@ export class ReplayModel {
     } else if (obs.phase === 'turn' && ui.stage === 'play' && turnStart !== null) {
       const left = this.secondsLeft(t, turnStart);
       ui.turnTimer = left > 0 ? { seat: obs.turnSeat, seconds: left } : null;
+    }
+
+    // 你放棄吃碰之後、摸牌之前，手牌維持亮的（影片 96.5）
+    const prev = i > 0 ? this.snapshots[i - 1].obs.request : null;
+    if (snap.events.length === 0 && prev && prev.seat === this.viewer && prev.kind !== 'turn') ui.handIdle = false;
+
+    // 你點了要打的牌：出牌前一刻手牌先變灰
+    const next = this.snapshots[i + 1];
+    if (next && ui.stage === 'play' && next.at - t <= REPLAY_TIMING.tapLead && next.events.some((e) => e.type === 'discard' && e.seat === this.viewer)) {
+      ui.handIdle = true;
     }
 
     // 出牌放大圈

@@ -230,7 +230,7 @@ class SceneBuilder {
    * @param {Rect} r
    * @param {number|null} id 實體牌 id；null = 看不到
    * @param {string} style stand | flat | back（左右牌架看不到的牌另用 slat()）
-   * @param {{edge?:number, area:string, seat?:number|null, index?:number, faceDown?:boolean, dim?:boolean, outline?:string|null, rotation?:number}} o
+   * @param {{edge?:number, area:string, seat?:number|null, index?:number, faceDown?:boolean, dim?:boolean|'idle', outline?:string|null, rotation?:number}} o
    */
   tile(r, id, style, o) {
     const faceUp = id != null && !o.faceDown;
@@ -238,7 +238,7 @@ class SceneBuilder {
     /** @type {SceneItem} */
     const item = { type: 'tile', x: r.x, y: r.y, w: r.w, h: r.h, kind, style, edge: o.edge ?? 0 };
     if (faceUp) item.tileId = id;
-    if (o.dim) item.dim = true;
+    if (o.dim) item.dim = o.dim;
     if (o.outline) item.outline = o.outline;
     if (o.rotation) item.rotation = o.rotation;
     item.gt = { type: 'tile', label: kind == null ? 'back' : LABELS[kind], area: o.area, seat: o.seat ?? null, index: o.index ?? 0 };
@@ -582,7 +582,8 @@ class SceneBuilder {
     for (const { d, spot, g, seat, i } of all) {
       const latest = last != null && last.tile === d.tile && last.seat === seat;
       this.tile({ x: spot.x, y: spot.y, w: g.w, h: g.h }, d.tile, 'flat', { edge: g.edge, area: 'river', seat, index: i });
-      if (d.readyDeclared) {
+      // 宣告聽牌打出的那張標一個小「聽」；重播照影片不標（影片的聽牌標在人物旁的圓章）
+      if (d.readyDeclared && !this.ui.replay) {
         marks.push({ type: 'circle', cx: spot.x + g.w - 5, cy: spot.y + 5, r: 8, fill: THEME.accent.amber, stroke: '#3b2300', lineWidth: 1, forTileId: d.tile });
         marks.push({ type: 'text', x: spot.x + g.w - 5, y: spot.y + 5.5, text: '聽', size: 10, color: '#2a1600', align: 'center', baseline: 'middle', weight: 'bold', family: 'ui', forTileId: d.tile });
       }
@@ -794,7 +795,8 @@ class SceneBuilder {
         rects.push(r);
         this.tile(r, meld.tiles[3] ?? null, 'flat', { edge: M.raisedEdge, area: 'meld', seat: seat.seat, index: k * 4 + 3 });
       }
-      if (meld.claimedTile != null && meld.fromSeat != null) {
+      // 吃碰來的那張標一個小三角指向出牌那家；重播照影片不標
+      if (meld.claimedTile != null && meld.fromSeat != null && !this.ui.replay) {
         const at = meld.tiles.indexOf(meld.claimedTile);
         const r = rects[at];
         if (r) {
@@ -814,6 +816,7 @@ class SceneBuilder {
     // 參考影片：配牌時一墩一墩從最左邊的槽位排起，配完才是靠右對齊的手牌
     const dealing = Boolean(introOf(this.ui)) && seat.melds.length === 0;
     const xs = dealing ? main.map((_, j) => L.handSlotX(Math.min(15, j))) : L.bottomHandXs(seat.melds.length, main.length);
+    const idle = this.handIdle();
     /** @type {Array<{x:number, y:number, cand:{tile:number, waits:Array<{kind:number, remaining:number}>}}>} */
     const badges = [];
     const place = (/** @type {number|null} */ id, /** @type {number} */ x, /** @type {number} */ index, /** @type {string} */ area) => {
@@ -824,7 +827,7 @@ class SceneBuilder {
       const y = L.HAND.top - raise;
       const dim = (this.selectable.size > 0 && id != null && !selectable) || (this.claimUsable != null && (id == null || !this.claimUsable.has(id)));
       this.tile({ x, y, w: L.HAND.tileW, h: L.HAND.tileH }, id, 'stand', {
-        edge: L.HAND.edge, area, seat: seat.seat, index, dim, outline: selected ? 'selected' : null,
+        edge: L.HAND.edge, area, seat: seat.seat, index, dim: dim ? true : idle ? 'idle' : false, outline: selected ? 'selected' : null,
       });
       if (selectable) this.hit({ shape: 'rect', x, y, w: L.HAND.tileW, h: L.HAND.tileH + raise }, { kind: 'handTile', tile: /** @type {number} */ (id) });
       const cand = id != null ? this.candidates.get(id) : undefined;
@@ -842,6 +845,18 @@ class SceneBuilder {
       });
       this.text(x + L.HAND.tileW / 2, y - 13.5, `聽${total}`, { size: 13, weight: 'bold', align: 'center', color: best ? '#2a1600' : THEME.accent.amber });
     }
+  }
+
+  /**
+   * 參考影片：不是你的回合（別家摸打）時整排手牌蓋一層灰；配牌、你的回合、可以吃碰時不蓋。
+   * 重播可以用 ui.handIdle 指定（點了要打的牌、出牌前那一下就先變灰）。
+   */
+  handIdle() {
+    if (typeof this.ui.handIdle === 'boolean') return this.ui.handIdle;
+    if (introOf(this.ui) || (this.ui.stage != null && this.ui.stage !== 'play')) return false;
+    if (this.obs.phase === 'deal' || this.obs.phase === 'end' || this.obs.viewer < 0) return false;
+    const req = this.obs.request;
+    return !req || req.seat !== this.viewer;
   }
 
   // ── 可取的那張牌 ──────────────────────────────────────────────────
