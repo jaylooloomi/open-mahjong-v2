@@ -231,6 +231,10 @@ export class TilePainter {
    * @param {{x:number, y:number, w:number, h:number, kind:number|null, style:string, edge?:number, dim?:boolean, outline?:string, rotation?:number}} item
    */
   draw(ctx, item) {
+    if (item.style === 'slat') {
+      this.drawSlat(ctx, /** @type {any} */ (item));
+      return;
+    }
     if (item.rotation) {
       ctx.save();
       ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
@@ -269,8 +273,6 @@ export class TilePainter {
     switch (item.style) {
       case 'stand': this.standBody(ctx, item, edge); break;
       case 'back': this.backBody(ctx, item, edge); break;
-      case 'sideLeft': this.sideBody(ctx, item, true); break;
-      case 'sideRight': this.sideBody(ctx, item, false); break;
       default: this.flatBody(ctx, item, edge);
     }
     ctx.restore();
@@ -358,19 +360,67 @@ export class TilePainter {
     ctx.fillRect(x + w * 0.14, y + edge + h * 0.1, w * 0.72, Math.max(1, h * 0.05));
   }
 
-  /** 側家立牌：看到側面，靠玩家那側是象牙色牌面厚度。 */
-  sideBody(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {any} */ item, /** @type {boolean} */ ivoryLeft) {
-    const { x, y, w, h } = item;
-    ctx.fillStyle = this.backGradient(ctx, y, h);
-    ctx.fillRect(x, y, w, h);
-    const iw = w * 0.36;
-    const f = ctx.createLinearGradient(0, y, 0, y + h);
-    f.addColorStop(0, THEME.tile.face);
-    f.addColorStop(1, THEME.tile.faceShade);
-    ctx.fillStyle = f;
-    ctx.fillRect(ivoryLeft ? x : x + w - iw, y, iw, h);
-    ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    ctx.fillRect(x, y, w, Math.max(1, h * 0.12));
+  /**
+   * 左右牌架上一片看不到的牌（參考畫面那條連續斜帶的一段）：米色牌頂＋朝桌心的牌背（＋一排最近那張的近端面）。
+   * 沿牌架方向遠端亮、近端暗（一片片的立體感），橫跨牌架方向靠牌頂那一緣較暗；遠端接縫畫一條細線。
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x:number, y:number, w:number, h:number, dim?:boolean,
+   *   parts?: Array<{tone:string, points:number[][], along?:number[][], axis?:number[][]}>,
+   *   farSeam?: {top:number[][]|null, back:number[][]|null}, innerEdge?: number[][]|null}} item
+   */
+  drawSlat(ctx, item) {
+    const T = THEME.tile;
+    const line = (/** @type {number[][]|null|undefined} */ seg, /** @type {string} */ color, /** @type {number} */ width, dy = 0) => {
+      if (!seg) return;
+      ctx.beginPath();
+      ctx.moveTo(seg[0][0], seg[0][1] + dy);
+      ctx.lineTo(seg[1][0], seg[1][1] + dy);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    };
+    const gradient = (/** @type {number[][]} */ seg, /** @type {Array<[number, string]>} */ stops) => {
+      const g = ctx.createLinearGradient(seg[0][0], seg[0][1], seg[1][0], seg[1][1]);
+      for (const [at, color] of stops) g.addColorStop(at, color);
+      return g;
+    };
+    const vertical = [[item.x, item.y], [item.x, item.y + item.h]];
+    ctx.save();
+    ctx.lineCap = 'butt';
+    // 牌架落在桌面上的影子
+    line(item.innerEdge, 'rgba(0,0,0,0.3)', 3, 1.5);
+    for (const part of item.parts ?? []) {
+      const pts = part.points;
+      if (!pts || pts.length < 3) continue;
+      ctx.beginPath();
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+      ctx.closePath();
+      if (part.tone === 'back') {
+        ctx.fillStyle = gradient(part.along ?? vertical, [[0, T.backLight], [0.5, T.back], [1, T.backDark]]);
+        ctx.fill();
+        ctx.fillStyle = gradient(part.axis ?? vertical, [[0, 'rgba(0,0,0,0.4)'], [0.2, 'rgba(0,0,0,0)'], [0.55, 'rgba(255,255,255,0.08)'], [1, 'rgba(0,0,0,0.18)']]);
+      } else if (part.tone === 'end') {
+        // 近端那一面：米色、比牌頂暗，往下更暗
+        const ys = pts.map((p) => p[1]);
+        const xs = pts.map((p) => p[0]);
+        ctx.fillStyle = gradient([[0, Math.min(...ys)], [0, Math.max(...ys)]], [[0, T.faceShade], [1, '#b8ae98']]);
+        ctx.fill();
+        ctx.fillStyle = gradient([[Math.min(...xs), 0], [Math.max(...xs), 0]], [[0, 'rgba(0,0,0,0.06)'], [1, 'rgba(0,0,0,0.16)']]);
+      } else {
+        ctx.fillStyle = gradient(part.along ?? vertical, [[0, T.face], [1, T.faceShade]]);
+        ctx.fill();
+        ctx.fillStyle = gradient(part.axis ?? vertical, [[0, 'rgba(255,255,255,0.4)'], [1, 'rgba(0,0,0,0.08)']]);
+      }
+      ctx.fill();
+      if (item.dim) {
+        ctx.fillStyle = T.dim;
+        ctx.fill();
+      }
+    }
+    line(item.farSeam?.top, 'rgba(90,70,40,0.3)', 1);
+    line(item.farSeam?.back, 'rgba(3,10,26,0.62)', 1);
+    line(item.innerEdge, 'rgba(3,10,26,0.5)', 1);
+    ctx.restore();
   }
 
   backGradient(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ y, /** @type {number} */ h) {

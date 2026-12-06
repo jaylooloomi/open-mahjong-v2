@@ -119,6 +119,7 @@ class SceneBuilder {
     this.hits = [];
     this.selectable = new Set(this.ui.selectableTiles ?? []);
     this.candidates = new Map((this.ui.readyCandidates ?? []).map((c) => [c.tile, c]));
+    this.claimUsable = this.claimUsableTiles();
     this.maxCandidate = Math.max(0, ...[...this.candidates.values()].map(totalRemaining));
     this.active = this.obs.phase !== 'end' && this.obs.phase !== 'deal' ? this.obs.turnSeat : -1;
   }
@@ -196,7 +197,7 @@ class SceneBuilder {
   /**
    * @param {Rect} r
    * @param {number|null} id 實體牌 id；null = 看不到
-   * @param {string} style stand | flat | back | sideLeft | sideRight
+   * @param {string} style stand | flat | back（左右牌架看不到的牌另用 slat()）
    * @param {{edge?:number, area:string, seat?:number|null, index?:number, faceDown?:boolean, dim?:boolean, outline?:string|null, rotation?:number}} o
    */
   tile(r, id, style, o) {
@@ -291,7 +292,7 @@ class SceneBuilder {
     // 剩餘牌數
     const c = T.counter;
     this.push({ type: 'roundRect', x: c.x, y: c.y, w: c.w, h: c.h, r: 10, fill: 'rgba(8,24,30,0.9)', stroke: 'rgba(95,215,255,0.55)', lineWidth: 1.2 });
-    this.push({ type: 'tile', x: c.x + 10, y: c.y + 8, w: 17, h: 24, kind: null, style: 'back', edge: 3 });
+    this.push({ type: 'tile', x: c.x + 9, y: c.y + 10, w: 17, h: 25, kind: null, style: 'back', edge: 3 });
     this.push({
       type: 'text', x: c.x + 56, y: c.y + c.h / 2 + 1, text: String(this.obs.wall.drawable), size: 23, color: THEME.accent.cyan,
       align: 'center', baseline: 'middle', weight: 'bold', family: 'ui',
@@ -489,10 +490,12 @@ class SceneBuilder {
   rivers() {
     /** @type {Array<{d:import('../core/contracts.js').DiscardView, spot:{x:number,y:number}, g:{w:number,h:number,edge:number}, seat:number, i:number}>} */
     const all = [];
+    // 可以吃碰的那張放大顯示在桌面上方時，牌河裡先不畫（跟參考畫面一樣）
+    const lifted = this.spotlight();
     for (let position = 0; position < 4; position++) {
       const seat = this.seatAt(position);
       if (!seat) continue;
-      const shown = seat.discards.filter((d) => !d.claimed);
+      const shown = seat.discards.filter((d) => !d.claimed && !(lifted && lifted.seat === seat.seat && d.tile === lifted.tile));
       const spots = L.riverPositions(position, shown.length, position === 0 ? seat.flowers.length : 0);
       const g = L.RIVER_GRIDS[position];
       shown.forEach((d, i) => all.push({ d, spot: spots[i], g, seat: seat.seat, i }));
@@ -576,67 +579,120 @@ class SceneBuilder {
    * @param {SeatView} seat
    */
   rack(position, seat) {
+    if (position !== L.POSITION.TOP) {
+      this.sideRack(position, seat);
+      return;
+    }
     const capacity = L.bottomHandCapacity(seat.melds.length);
     const { main, hasExtra, extra } = this.splitConcealed(seat, capacity);
-    /** @type {Array<{z:number, rect:Rect, id:number|null, style:string, edge:number, area:string, index:number, rotation?:number, faceDown?:boolean}>} */
+    /** @type {Array<{rect:Rect, id:number|null, style:string, area:string, index:number, faceDown?:boolean}>} */
     const specs = [];
     const start = 17 - main.length;
-    main.forEach((id, j) => specs.push(this.rackConcealedSpec(position, start + j, id, j)));
-    if (hasExtra) specs.push(this.rackConcealedSpec(position, position === L.POSITION.TOP ? 17 : L.SIDE_RACK.extraT, extra, main.length));
-    seat.melds.forEach((meld, k) => specs.push(...this.rackMeldSpecs(position, k, meld)));
-    if (position !== L.POSITION.TOP) specs.sort((a, b) => a.z - b.z);
-    for (const s of specs) {
-      this.tile(s.rect, s.id, s.style, { edge: s.edge, area: s.area, seat: seat.seat, index: s.index, rotation: s.rotation, faceDown: s.faceDown });
-    }
+    main.forEach((id, j) => specs.push(this.topRackSpec(start + j, id, j)));
+    if (hasExtra) specs.push(this.topRackSpec(17, extra, main.length));
+    seat.melds.forEach((meld, k) => specs.push(...this.topMeldSpecs(k, meld)));
+    for (const s of specs) this.tile(s.rect, s.id, s.style, { edge: 5, area: s.area, seat: seat.seat, index: s.index, faceDown: s.faceDown });
   }
 
   /**
-   * @param {number} position
    * @param {number} t
    * @param {number|null} id
    * @param {number} index
    */
-  rackConcealedSpec(position, t, id, index) {
-    const r = L.rackSlot(position, t);
-    if (position === L.POSITION.TOP) {
-      if (id != null) return { z: r.cy, rect: { x: r.x, y: r.y + 4, w: r.w, h: r.h - 4 }, id, style: 'flat', edge: 5, area: 'rack', index };
-      return { z: r.cy, rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id: null, style: 'back', edge: 5, area: 'rack', index };
-    }
-    if (id != null) {
-      return { z: r.cy, rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id, style: 'flat', edge: 3, area: 'rack', index, rotation: position === L.POSITION.LEFT ? Math.PI / 2 : -Math.PI / 2 };
-    }
-    return { z: r.cy, rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id: null, style: position === L.POSITION.LEFT ? 'sideLeft' : 'sideRight', edge: 0, area: 'rack', index };
+  topRackSpec(t, id, index) {
+    const r = L.rackSlot(L.POSITION.TOP, t);
+    if (id != null) return { rect: { x: r.x, y: r.y + 4, w: r.w, h: r.h - 4 }, id, style: 'flat', area: 'rack', index };
+    return { rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id: null, style: 'back', area: 'rack', index };
   }
 
   /**
-   * @param {number} position
    * @param {number} k
    * @param {MeldView} meld
    */
-  rackMeldSpecs(position, k, meld) {
+  topMeldSpecs(k, meld) {
     const isKong = meld.type === 'kong';
     const concealedKong = isKong && meld.kong === 'concealed';
-    /** @type {Array<{z:number, rect:Rect, id:number|null, style:string, edge:number, area:string, index:number, faceDown?:boolean}>} */
-    const out = [];
-    if (position === L.POSITION.TOP) {
-      const xs = [L.rackSlot(position, 3 * k + 2).x, L.rackSlot(position, 3 * k + 1).x, L.rackSlot(position, 3 * k).x];
-      for (let j = 0; j < 3; j++) {
-        out.push({ z: 0, rect: { x: xs[j], y: 174, w: 24, h: 38 }, id: meld.tiles[j] ?? null, style: 'flat', edge: 5, area: 'meld', index: k * 4 + j, faceDown: concealedKong });
-      }
-      if (isKong) out.push({ z: 0, rect: { x: xs[1], y: 162, w: 24, h: 38 }, id: meld.tiles[3] ?? null, style: 'flat', edge: 5, area: 'meld', index: k * 4 + 3 });
-      return out;
-    }
-    const c = L.rackMeldCenter(position, k);
-    const w = 19 * c.scale;
-    const h = 25 * c.scale;
-    const pitch = w + 1;
-    const x0 = c.cx - (3 * w + 2) / 2;
-    const y = c.cy - h / 2;
-    for (let j = 0; j < 3; j++) {
-      out.push({ z: c.cy, rect: { x: x0 + j * pitch, y, w, h }, id: meld.tiles[j] ?? null, style: 'flat', edge: 3, area: 'meld', index: k * 4 + j, faceDown: concealedKong });
-    }
-    if (isKong) out.push({ z: c.cy + 0.1, rect: { x: x0 + pitch, y: y - 7 * c.scale, w, h }, id: meld.tiles[3] ?? null, style: 'flat', edge: 3, area: 'meld', index: k * 4 + 3 });
+    const xs = [2, 1, 0].map((j) => L.rackSlot(L.POSITION.TOP, 3 * k + j).x);
+    const out = xs.map((x, j) => ({ rect: { x, y: 174, w: 24, h: 38 }, id: meld.tiles[j] ?? null, style: 'flat', area: 'meld', index: k * 4 + j, faceDown: concealedKong }));
+    if (isKong) out.push({ rect: { x: xs[1], y: 162, w: 24, h: 38 }, id: meld.tiles[3] ?? null, style: 'flat', area: 'meld', index: k * 4 + 3, faceDown: false });
     return out;
+  }
+
+  /**
+   * 左右兩家：看不到的暗手畫成參考畫面那條連續斜帶（一片片米色牌頂＋牌背），
+   * 看得到的暗手與副露側躺在同一條斜帶上（長邊朝桌心）。由遠到近畫，近的蓋住遠的。
+   * @param {number} position
+   * @param {SeatView} seat
+   */
+  sideRack(position, seat) {
+    const left = position === L.POSITION.LEFT;
+    const model = left ? L.SIDE_RACK.left : L.SIDE_RACK.right;
+    const rotation = left ? Math.PI / 2 : -Math.PI / 2;
+    const capacity = L.bottomHandCapacity(seat.melds.length);
+    const { main, hasExtra, extra } = this.splitConcealed(seat, capacity);
+    const plan = L.sideRackPlan(position, seat.melds.length, main.length, hasExtra);
+    /** @type {Array<{z:number, draw:() => void}>} */
+    const specs = [];
+    // 一排裡最靠近畫面的那張（近端沒有緊鄰的牌）看得到近端那一面
+    const occupied = [...plan.main, ...(plan.extra == null ? [] : [plan.extra]), ...plan.melds.flatMap((u) => [u, u + 1, u + 2])];
+    const endVisible = (/** @type {number} */ u) => !occupied.some((v) => Math.abs(v - (u + 1)) < 0.01);
+    /**
+     * @param {number} u
+     * @param {number|null} id
+     * @param {number} index
+     * @param {number} clipY
+     */
+    const concealed = (u, id, index, clipY) => {
+      if (id == null) {
+        const slat = L.sideSlat(position, u, { clipY, end: endVisible(u) });
+        specs.push({ z: slat.cy, draw: () => this.slat(slat, position, seat.seat, index) });
+        return;
+      }
+      const r = L.sideLyingRect(position, u);
+      specs.push({ z: r.cy, draw: () => this.tile(r, id, 'flat', { edge: 3, area: 'rack', seat: seat.seat, index, rotation }) });
+    };
+    main.forEach((id, j) => concealed(plan.main[j], id, j, model.clipY));
+    if (plan.extra != null) concealed(plan.extra, extra, main.length, model.extraClipY);
+    seat.melds.forEach((meld, k) => {
+      const u0 = plan.melds[k];
+      const isKong = meld.type === 'kong';
+      const faceDown = isKong && meld.kong === 'concealed';
+      for (let j = 0; j < 3; j++) {
+        // 該家自己的左→右：左家是遠→近、右家是近→遠
+        const r = L.sideLyingRect(position, left ? u0 + j : u0 + 2 - j);
+        const o = { edge: 3, area: 'meld', seat: seat.seat, index: k * 4 + j, faceDown, rotation };
+        specs.push({ z: r.cy, draw: () => this.tile(r, meld.tiles[j] ?? null, 'flat', o) });
+      }
+      if (isKong) {
+        // 槓的第四張疊在中間那張上面，比三張都晚畫
+        const mid = L.sideLyingRect(position, u0 + 1);
+        const r = { ...mid, y: mid.y - mid.h * 0.45 };
+        const o = { edge: 3, area: 'meld', seat: seat.seat, index: k * 4 + 3, rotation };
+        specs.push({ z: L.sideLyingRect(position, u0 + 2).cy + 0.1, draw: () => this.tile(r, meld.tiles[3] ?? null, 'flat', o) });
+      }
+    });
+    specs.sort((a, b) => a.z - b.z);
+    for (const s of specs) s.draw();
+  }
+
+  /**
+   * 側邊牌架上一片看不到的牌：米色牌頂＋牌背兩塊多邊形（畫的時候照多邊形填色），框是外接矩形。
+   * @param {import('./layout.js').SideSlat} s
+   * @param {number} position
+   * @param {number} seat
+   * @param {number} index
+   */
+  slat(s, position, seat, index) {
+    return this.push({
+      type: 'tile', ...s.bounds, kind: null, style: 'slat', edge: 0,
+      parts: [
+        { tone: 'top', points: s.top, along: s.topAlong, axis: s.topAxis },
+        { tone: 'back', points: s.back, along: s.backAlong, axis: s.backAxis },
+        { tone: 'end', points: s.end },
+      ],
+      seams: s.seams, farSeam: s.farSeam, innerEdge: s.innerEdge,
+      gt: { type: 'tile', label: 'back', area: 'rack', seat, index },
+    });
   }
 
   // ── 下方副露與手牌 ────────────────────────────────────────────────
@@ -687,7 +743,7 @@ class SceneBuilder {
       const hovered = selectable && this.ui.hoverTile === id;
       const raise = selected ? L.HAND.raise : hovered ? L.HAND.hoverRaise : 0;
       const y = L.HAND.top - raise;
-      const dim = this.selectable.size > 0 && id != null && !selectable;
+      const dim = (this.selectable.size > 0 && id != null && !selectable) || (this.claimUsable != null && (id == null || !this.claimUsable.has(id)));
       this.tile({ x, y, w: L.HAND.tileW, h: L.HAND.tileH }, id, 'stand', {
         edge: L.HAND.edge, area, seat: seat.seat, index, dim, outline: selected ? 'selected' : null,
       });
@@ -711,11 +767,46 @@ class SceneBuilder {
 
   // ── 可取的那張牌 ──────────────────────────────────────────────────
 
+  /** 可以吃碰（或搶槓）時，那張牌放大顯示在桌面上方；回傳那張牌與打出的人，不顯示就是 null。 */
+  spotlight() {
+    const req = this.obs.request;
+    if (!req || (req.kind !== 'claim' && req.kind !== 'robKong') || req.tile == null) return null;
+    if (this.ui.promptMode !== 'main' && this.ui.promptMode !== 'variants') return null;
+    return { tile: req.tile, seat: req.fromSeat ?? null };
+  }
+
+  /**
+   * 可以吃碰槓時，自己手牌裡用得到的牌（其他的變暗，跟參考畫面一樣只亮要用的那幾張）。
+   * 可以胡（整手都用得到）或沒有吃碰槓可選時回傳 null（不變暗）。
+   * @returns {Set<number>|null}
+   */
+  claimUsableTiles() {
+    const lifted = this.spotlight();
+    const req = this.obs.request;
+    const seat = this.seatAt(0);
+    if (!lifted || !req || req.kind !== 'claim' || !seat || !Array.isArray(seat.hand)) return null;
+    if (req.options.some((o) => o.type === 'ron')) return null;
+    const hand = [...seat.hand, ...(seat.drawn != null ? [seat.drawn] : [])];
+    const claimed = kindOf(lifted.tile);
+    /** @type {Set<number>} */
+    const usable = new Set();
+    for (const o of req.options) {
+      if (o.type === 'pong' || o.type === 'kong') {
+        hand.filter((id) => kindOf(id) === claimed).slice(0, o.type === 'pong' ? 2 : 3).forEach((id) => usable.add(id));
+      } else if (o.type === 'chow') {
+        for (const k of [o.base, o.base + 1, o.base + 2]) {
+          const id = k === claimed ? undefined : hand.find((t) => kindOf(t) === k);
+          if (id != null) usable.add(id);
+        }
+      }
+    }
+    return usable.size > 0 ? usable : null;
+  }
+
   /** 輪到你決定要不要吃、碰、槓、胡（或搶槓）時，把那張牌放大放在桌面上方中央 */
   claimSpotlight() {
-    const req = this.obs.request;
-    if (!req || (req.kind !== 'claim' && req.kind !== 'robKong') || req.tile == null) return;
-    if (this.ui.promptMode !== 'main' && this.ui.promptMode !== 'variants') return;
+    const lifted = this.spotlight();
+    if (!lifted) return;
     const S = L.CLAIM_SPOTLIGHT;
     this.push({
       type: 'circle', cx: S.cx, cy: S.cy, r: S.r,
@@ -723,7 +814,7 @@ class SceneBuilder {
       stroke: THEME.panel.gold, lineWidth: 3,
       shadow: { color: 'rgba(0,0,0,0.5)', blur: 14, x: 0, y: 4 },
     });
-    this.tile({ x: S.cx - S.tileW / 2, y: S.cy - S.tileH / 2, w: S.tileW, h: S.tileH }, req.tile, 'flat', { edge: 8, area: 'claim', seat: req.fromSeat ?? null, index: 0 });
+    this.tile({ x: S.cx - S.tileW / 2, y: S.cy - S.tileH / 2, w: S.tileW, h: S.tileH }, lifted.tile, 'flat', { edge: 8, area: 'claim', seat: lifted.seat, index: 0 });
   }
 
   // ── 倒數 ──────────────────────────────────────────────────────────
@@ -735,6 +826,14 @@ class SceneBuilder {
     const urgent = t.seconds <= 3;
     const color = urgent ? '#ff6b6b' : THEME.accent.mint;
     const r = L.TIMER.size / 2;
+    if (urgent) {
+      // 最後三秒：外緣一圈紅光，一秒脹一次（倒數每秒重畫）；不超出圓盤外 6 px，壓不到牌河
+      const glow = r + (t.seconds % 2 === 1 ? 6 : 3);
+      this.push({
+        type: 'circle', cx, cy, r: glow,
+        fill: { kind: 'radial', x0: cx, y0: cy, r0: r - 4, x1: cx, y1: cy, r1: glow, stops: [[0, 'rgba(255,90,90,0.8)'], [1, 'rgba(255,90,90,0)']] },
+      });
+    }
     this.push({
       type: 'circle', cx, cy, r: r - 2,
       fill: { kind: 'radial', x0: cx, y0: cy - 8, r0: 4, x1: cx, y1: cy, r1: r, stops: [[0, 'rgba(32,52,64,0.96)'], [1, 'rgba(10,20,26,0.98)']] },

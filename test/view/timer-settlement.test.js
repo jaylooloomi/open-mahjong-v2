@@ -32,6 +32,20 @@ test('牌河再長都不會被中央的倒數圓盤（含指向別家的箭頭�
   }
 });
 
+test('最後三秒倒數變紅、外緣一圈紅光一秒脹一次，紅光不超出安全半徑', () => {
+  const base = buildFixture('turn');
+  /** @param {number} seconds */
+  const at = (seconds) => buildScene({ ...base, ui: { ...base.ui, timer: { seat: 0, seconds } } });
+  const glowOf = (/** @type {ReturnType<typeof at>} */ scene) => scene.items.find((i) => i.type === 'circle' && i.fill?.kind === 'radial' && i.fill.stops?.[0]?.[1] === 'rgba(255,90,90,0.8)');
+  assert.equal(glowOf(at(8)), undefined);
+  const g3 = glowOf(at(3));
+  const g2 = glowOf(at(2));
+  assert.ok(g3 && g2);
+  assert.notEqual(g3.r, g2.r, '一秒脹一次');
+  for (const g of [g3, g2]) assert.ok(g.r <= L.TIMER.size / 2 + 6);
+  assert.ok(at(3).items.some((i) => i.type === 'arc' && i.stroke === '#ff6b6b'));
+});
+
 test('長牌河局面：倒數在中央，指向正在倒數的那家，且不壓到任何一張牌', () => {
   const frame = buildFixture('longRivers');
   const scene = buildScene(frame);

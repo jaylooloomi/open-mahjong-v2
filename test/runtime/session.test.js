@@ -9,7 +9,8 @@ import { MemoryEventLog } from '../../src/runtime/event-log.js';
 import { HumanController, HumanSeatAgent } from '../../src/runtime/human.js';
 import { ImmediateScheduler } from '../../src/runtime/scheduler.js';
 import { Session } from '../../src/runtime/session.js';
-import { waitFor } from './fake-clock.js';
+import { CHAT_PHRASES } from '../../src/core/contracts.js';
+import { FakeClock, waitFor } from './fake-clock.js';
 
 /** 記錄收到幾格畫面的假畫面 */
 class RecordingView {
@@ -35,7 +36,7 @@ const BASE_CONFIG = {
  * 直接用建構參數組裝 Session（不經過 profiles，證明 Session 只依賴注入的介面）。
  * 兩個模式都用不停頓的排程器，讓測試跑得快。
  */
-function build({ config = {}, withHuman = false } = {}) {
+function build({ config = {}, withHuman = false, clock = null } = {}) {
   const cfg = { ...BASE_CONFIG, ...config };
   const views = { rendered: new RecordingView('rendered'), headless: new RecordingView('headless') };
   const schedulers = { rendered: new ImmediateScheduler(), headless: new ImmediateScheduler() };
@@ -55,7 +56,7 @@ function build({ config = {}, withHuman = false } = {}) {
     agents,
     modeProvider: (mode) => ({ view: views[mode], scheduler: schedulers[mode] }),
     eventLog: log,
-    clock: { now: () => performance.now(), setTimeout, clearTimeout },
+    clock: clock ?? { now: () => performance.now(), setTimeout, clearTimeout },
     config: cfg,
     human,
     humanAgent,
@@ -79,6 +80,53 @@ test('無畫面：四家電腦跑完指定將數，輸贏總和為 0，不變量
   assert.equal(records.filter((r) => r.t === 'matchEnd').length, 2);
   assert.equal(records.filter((r) => r.t === 'handEnd').length, stats.hands);
   assert.equal(session.auditor.hands, stats.hands);
+});
+
+test('快速聊天：聊天鈕開關選單，選一句在自己旁邊冒出對話框、時間到消失；點別處收起選單', async () => {
+  const clock = new FakeClock();
+  const { session, views, human } = build({ config: { mode: 'rendered', humanSeat: 0, viewer: 0 }, withHuman: true, clock });
+  const done = session.start();
+  await waitFor(() => human.waiting);
+  const chat = () => views.rendered.last.ui.chat;
+  session.handleHit({ kind: 'chat' });
+  assert.equal(chat().open, true);
+  session.handleHit({ kind: 'chat' });
+  assert.equal(chat().open, false);
+  session.handleHit({ kind: 'chat' });
+  session.handleHit({ kind: 'chatPhrase', index: 1 });
+  assert.equal(chat().open, false, '選了就收起');
+  assert.deepEqual(chat().bubbles.filter((b) => b.seat === 0), [{ seat: 0, text: CHAT_PHRASES[1] }]);
+  // 同一家再說一句，取代上一句
+  session.handleHit({ kind: 'chatPhrase', index: 2 });
+  assert.deepEqual(chat().bubbles.filter((b) => b.seat === 0), [{ seat: 0, text: CHAT_PHRASES[2] }]);
+  clock.advance(5000);
+  assert.deepEqual(chat().bubbles, [], '幾秒後對話框消失');
+  session.handleHit({ kind: 'chat' });
+  session.handleHit(null);
+  assert.equal(chat().open, false, '點空白處收起選單');
+  session.setAutoPlay(true);
+  await done;
+});
+
+test('電腦吃、碰、槓、聽時在旁邊喊出來；觀看者自己不喊，無畫面模式不喊', async () => {
+  /** @param {'rendered'|'headless'} mode */
+  const run = async (mode) => {
+    const clock = new FakeClock();
+    const { session, views } = build({ config: { mode, viewer: 0, matchLimit: 1 }, clock });
+    const seen = new Set();
+    const view = views[mode];
+    const present = view.present.bind(view);
+    view.present = (frame, events) => {
+      for (const b of frame.ui.chat?.bubbles ?? []) seen.add(`${b.seat}:${b.text}`);
+      present(frame, events);
+    };
+    await session.start();
+    return [...seen];
+  };
+  const rendered = await run('rendered');
+  assert.ok(rendered.some((b) => /^[123]:(吃|碰|槓|聽)！$/.test(b)), `有喊聲：${rendered.join(' ')}`);
+  assert.ok(!rendered.some((b) => b.startsWith('0:')), '觀看者自己不喊');
+  assert.deepEqual(await run('headless'), []);
 });
 
 test('同一個種子得到完全相同的紀錄', async () => {

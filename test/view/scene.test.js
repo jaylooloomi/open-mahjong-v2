@@ -5,7 +5,7 @@ import { buildScene, groundTruth } from '../../src/view/scene.js';
 import { hitTest } from '../../src/view/hit-test.js';
 import { FIXTURE_NAMES, buildFixture } from '../../src/view/fixtures.js';
 import * as L from '../../src/view/layout.js';
-import { LABELS } from '../../src/core/tiles.js';
+import { LABELS, kindOf } from '../../src/core/tiles.js';
 
 /** @typedef {import('../../src/view/scene.js').Scene} Scene */
 
@@ -181,6 +181,23 @@ test('吃的組合取代五顆按鈕放在動作列，不蓋到自己的倒數',
   }
   const claimKind = frame.observation.request?.tile != null ? scene.items.filter((it) => it.gt?.area === 'variant' && it.outline === 'latest') : [];
   assert.equal(claimKind.length, 3);
+});
+
+test('可以碰時，手牌只亮碰得到的兩張，其他變暗；可取的那張移出牌河、放大在桌面上方', () => {
+  const frame = buildFixture('claim');
+  const scene = buildScene(frame);
+  const req = frame.observation.request;
+  assert.ok(req && req.tile != null);
+  const claimed = kindOf(/** @type {number} */ (req.tile));
+  const hand = tilesIn(scene, 'hand', 0);
+  const lit = hand.filter((t) => !t.dim);
+  assert.equal(lit.length, 2);
+  assert.ok(lit.every((t) => kindOf(t.tileId) === claimed));
+  assert.ok(hand.length > 10);
+  assert.ok(!tilesIn(scene, 'river').some((t) => t.tileId === req.tile), '可取的那張不在牌河');
+  assert.equal(tilesIn(scene, 'claim').length, 1);
+  // 輪到自己打牌時不因吃碰變暗
+  assert.ok(tilesIn(buildScene(buildFixture('turn')), 'hand', 0).every((t) => !t.dim));
 });
 
 test('宣告聽牌：可打的牌有聽數標籤，其他牌變暗，預覽在動作列內', () => {

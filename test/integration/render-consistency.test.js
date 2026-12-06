@@ -50,7 +50,11 @@ function compare(frame) {
 
   for (const seat of obs.seats) {
     const s = seat.seat;
-    expect(`座位 ${s} 牌河`, labelsAt(truth, 'river', s), seat.discards.filter((d) => !d.claimed).map((d) => label(d.tile)));
+    // 可以吃碰時，那張牌從牌河移到桌面上方放大顯示（area = 'claim'）：接回牌河最後面再比
+    const river = labelsAt(truth, 'river', s);
+    const lifted = truth.find((t) => t.type === 'tile' && t.area === 'claim' && t.seat === s);
+    if (lifted) river.push(lifted.label);
+    expect(`座位 ${s} 牌河`, river, seat.discards.filter((d) => !d.claimed).map((d) => label(d.tile)));
     expect(`座位 ${s} 花牌`, labelsAt(truth, 'flower', s), seat.flowers.map(label));
 
     const melds = truth.filter((t) => t.type === 'tile' && t.area === 'meld' && t.seat === s).sort((a, b) => a.index - b.index).map((t) => [t.index, t.label]);

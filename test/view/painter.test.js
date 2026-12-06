@@ -10,6 +10,7 @@ import { TilePainter, paintFace } from '../../src/view/tile-painter.js';
 import { buildScene } from '../../src/view/scene.js';
 import { FIXTURE_NAMES, buildFixture } from '../../src/view/fixtures.js';
 import { NAMES } from '../../src/core/tiles.js';
+import * as L from '../../src/view/layout.js';
 
 /** 假的 CanvasRenderingContext2D：方法呼叫都記下來，屬性照存。 */
 function mockContext() {
@@ -56,13 +57,57 @@ test('每種牌面、每種擺法都能畫', () => {
   const { painter } = mockTilePainter();
   const ctx = mockContext();
   for (let kind = 0; kind < 42; kind++) {
-    for (const style of ['stand', 'flat', 'back', 'sideLeft', 'sideRight']) {
+    for (const style of ['stand', 'flat', 'back']) {
       for (const extra of [{}, { outline: 'selected', dim: true }, { rotation: Math.PI / 2 }, { outline: 'latest' }, { outline: 'win' }]) {
         assert.doesNotThrow(() => painter.draw(ctx, { x: 10, y: 20, w: 35, h: 50, kind, style, edge: 8, ...extra }), `${kind} ${style}`);
       }
     }
   }
   assert.doesNotThrow(() => painter.draw(ctx, { x: 0, y: 0, w: 24, h: 42, kind: null, style: 'back', edge: 5 }));
+});
+
+test('左右牌架看不到的牌照多邊形畫（牌頂＋牌背＋近端面＋接縫），被切掉的部分不畫', () => {
+  const { painter } = mockTilePainter();
+  for (const position of [L.POSITION.LEFT, L.POSITION.RIGHT]) {
+    for (const u of [-1.6, 0, 8, 15, 16.6]) {
+      const s = L.sideSlat(position, u, { end: u === 15 });
+      assert.equal(s.end.length > 0, u === 15, `${position} ${u}：近端那一面只在要的時候算`);
+      const ctx = mockContext();
+      const item = {
+        type: 'tile', ...s.bounds, kind: null, style: 'slat', edge: 0, dim: u === 8, farSeam: s.farSeam, innerEdge: s.innerEdge,
+        parts: [
+          { tone: 'top', points: s.top, along: s.topAlong, axis: s.topAxis },
+          { tone: 'back', points: s.back, along: s.backAlong, axis: s.backAxis },
+          { tone: 'end', points: s.end },
+        ],
+      };
+      assert.doesNotThrow(() => painter.draw(ctx, item), `${position} ${u}`);
+      const fills = ctx.calls.filter((c) => c[0] === 'fill').length;
+      const parts = [s.top, s.back, s.end].filter((p) => p.length >= 3).length;
+      assert.equal(fills, parts * (u === 8 ? 3 : 2), `${position} ${u}：每塊兩層（變暗再加一層）`);
+      // 不畫圓角矩形的牌身
+      assert.ok(!ctx.calls.some((c) => c[0] === 'arcTo'), `${position} ${u}`);
+    }
+  }
+});
+
+test('左右牌架：參考畫面的 16 張暗手佔滿量到的斜帶，牌頂與牌背上下相接、相鄰兩片共用接縫', () => {
+  for (const position of [L.POSITION.LEFT, L.POSITION.RIGHT]) {
+    const left = position === L.POSITION.LEFT;
+    assert.equal(L.sideSeamX(position, 0), left ? 311.5 : 847.5);
+    assert.ok(Math.abs(L.sideSeamX(position, 16) - (left ? 143 : 1017)) < 1.5);
+    for (let u = 0; u < 16; u++) {
+      const a = L.sideSlat(position, u);
+      const b = L.sideSlat(position, u + 1);
+      assert.equal(a.seams[1], b.seams[0], `${position} ${u}：接縫共用`);
+      assert.ok(b.cy > a.cy, `${position} ${u}：越近越下面`);
+      assert.ok(b.scale > a.scale, `${position} ${u}：越近越大`);
+      for (const p of [...a.top, ...a.back]) assert.ok(p[1] >= (left ? 203 : 216.5) - 1e-9, `${position} ${u}：切在遠端`);
+    }
+  }
+  // 右家另放那張（剛摸的）在遠端，畫到桌面上緣
+  const extra = L.sideSlat(L.POSITION.RIGHT, -1.6, { clipY: L.SIDE_RACK.right.extraClipY });
+  assert.ok(extra.back.length >= 3 && Math.min(...extra.back.map((p) => p[1])) >= 203);
 });
 
 test('牌面圖案：萬子是數字＋紅色萬，字牌與花牌寫上名稱', () => {

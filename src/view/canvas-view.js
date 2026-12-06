@@ -392,7 +392,8 @@ export class CanvasView {
     }
     if (!ev) return null;
     const tile = /** @type {number} */ (ev.tile);
-    const target = next.items.find((it) => it.type === 'tile' && it.tileId === tile && it.gt?.area === 'river');
+    // 落點：牌河；可以吃碰時那張改放大顯示在桌面上方（area = 'claim'），就飛到那裡
+    const target = next.items.find((it) => it.type === 'tile' && it.tileId === tile && (it.gt?.area === 'river' || it.gt?.area === 'claim'));
     if (!target) return null;
     const to = { x: target.x, y: target.y, w: target.w, h: target.h };
     const source = prev?.items.find((it) => it.type === 'tile' && it.tileId === tile && !it.rotation
@@ -401,12 +402,16 @@ export class CanvasView {
     if (source) {
       from = { x: source.x, y: source.y, w: source.w, h: source.h };
     } else {
-      const position = L.relativePosition(ev.seat ?? 0, frame.observation.viewer);
+      const seat = ev.seat ?? 0;
+      const position = L.relativePosition(seat, frame.observation.viewer);
       if (position === L.POSITION.BOTTOM) {
         from = { x: L.HAND.extraX, y: L.HAND.top, w: L.HAND.tileW, h: L.HAND.tileH };
       } else {
-        const slot = L.rackSlot(position, 8);
-        from = { x: slot.cx - to.w * 0.4, y: slot.cy - to.h * 0.4, w: to.w * 0.8, h: to.h * 0.8 };
+        // 看不到是哪張：從那家牌架上最後一張（通常是剛摸的那張）飛出；上一格沒有牌架就用牌架中段
+        const rack = (prev?.items ?? []).filter((it) => it.type === 'tile' && it.gt?.area === 'rack' && it.gt.seat === seat);
+        const last = rack.reduce((a, b) => ((b.gt?.index ?? 0) > (a.gt?.index ?? 0) ? b : a), rack[0]);
+        const c = last ? { cx: last.x + last.w / 2, cy: last.y + last.h / 2 } : L.rackSlot(position, 8);
+        from = { x: c.cx - to.w * 0.4, y: c.cy - to.h * 0.4, w: to.w * 0.8, h: to.h * 0.8 };
       }
     }
     const { outline, ...item } = target;

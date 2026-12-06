@@ -296,20 +296,186 @@ export function chatBubbleRect(position, w) {
 /** 上方牌架：牌背 x = 396 + 24.75 × 槽位，另放那張在 x = 352。 */
 export const TOP_RACK = Object.freeze({ x0: 396, dx: 24.75, y: 170, w: 24, h: 42, extraX: 352, slots: 17 });
 
-/** 左右牌架：沿斜線排列並依遠近縮放（透視感）。 */
+/**
+ * 左右牌架（量自參考畫面）：一條連續的斜帶，外側是一排米色牌頂、內側是朝桌心的牌背，牌與牌之間的接縫是垂直線。
+ *   - 三條邊線寫成 x = a + b (y − y0)：outer 外緣、mid 牌頂與牌背的交界、inner 內緣。
+ *   - 接縫 x(u) = (p + q u)/(1 + c u)：u = 0 是遠端（上方）那條，每張牌佔 1，越近越寬（透視）。
+ *     左家量得 311.5、304.5、296.5、288.5 … 183.5、170.5、157、143（u = 0..16）；右家 847.5、855、862、870 … 972、986、1017。
+ *   - 遠端切掉的高度 clipY：左家切在桌面上緣 203；右家切在 216.5，另放那張（右家放在遠端）才畫到 203。
+ */
 export const SIDE_RACK = Object.freeze({
-  slots: 17,
-  extraT: 17.6,
-  baseW: 30,
-  baseH: 21,
-  left: Object.freeze({ x0: 300, y0: 205, dx: -8.2, dy: 13.7, s0: 0.88, s1: 1.12 }),
-  right: Object.freeze({ x0: 1012, y0: 457, dx: -9.3, dy: -14.2, s0: 1.12, s1: 0.88 }),
+  gap: 0.6,
+  left: Object.freeze({
+    y0: 230,
+    outer: Object.freeze([278.5, -0.721]),
+    mid: Object.freeze([287.5, -0.707]),
+    inner: Object.freeze([311.5, -0.662]),
+    seam: Object.freeze([311.5, -12.979, -0.017066]),
+    clipY: 203,
+    extraClipY: 203,
+  }),
+  right: Object.freeze({
+    y0: 240,
+    outer: Object.freeze([876.5, 0.715]),
+    mid: Object.freeze([868.5, 0.705]),
+    inner: Object.freeze([847.5, 0.64]),
+    seam: Object.freeze([847.5, -9.803, -0.020009]),
+    clipY: 216.5,
+    extraClipY: 203,
+  }),
 });
 
+const sideModel = (/** @type {number} */ position) => (position === POSITION.LEFT ? SIDE_RACK.left : SIDE_RACK.right);
+
+/** 側邊牌架第 u 條接縫的 x（u 可為小數）。 */
+export function sideSeamX(/** @type {number} */ position, /** @type {number} */ u) {
+  const [p, q, c] = sideModel(position).seam;
+  return (p + q * u) / (1 + c * u);
+}
+
 /**
- * 對手牌架槽位，依「該玩家自己的左→右」排列（副露在左端）。
+ * 邊線在 x 處的 y。
+ * @param {typeof SIDE_RACK.left} g
+ * @param {'outer'|'mid'|'inner'} line
+ * @param {number} x
+ */
+function sideLineY(g, line, x) {
+  const [a, b] = g[line];
+  return g.y0 + (x - a) / b;
+}
+
+/**
+ * 多邊形只留 y ≥ clipY 的部分（單一水平邊界的 Sutherland–Hodgman）。
+ * @param {number[][]} points
+ * @param {number} clipY
+ */
+function clipBelow(points, clipY) {
+  /** @type {number[][]} */
+  const out = [];
+  points.forEach((p, i) => {
+    const q = points[(i + 1) % points.length];
+    const pIn = p[1] >= clipY;
+    if (pIn) out.push(p);
+    if (pIn !== q[1] >= clipY) {
+      const t = (clipY - p[1]) / (q[1] - p[1]);
+      out.push([p[0] + (q[0] - p[0]) * t, clipY]);
+    }
+  });
+  return out;
+}
+
+/**
+ * @typedef {{top: number[][], back: number[][], end: number[][], seams: [number, number], cx: number, cy: number,
+ *   pitch: {x: number, y: number}, scale: number, bounds: Rect, topAlong: number[][], backAlong: number[][],
+ *   topAxis: number[][], backAxis: number[][], farSeam: {top: number[][]|null, back: number[][]|null}, innerEdge: number[][]|null}} SideSlat
+ *   top：米色牌頂（遠、近兩邊是水平線：牌頂的邊沿著桌面橫向）；back：朝桌心的牌背（左右兩邊是垂直的接縫）；
+ *   end：近端那一面（一排最靠近畫面的那張才看得到，要的時候才算）；三塊都切掉 clipY 以上的部分。
+ *   seams：[遠端接縫 x, 近端接縫 x]；cx, cy：整張牌（外緣到內緣）的中心；pitch：沿牌架往近端一張牌的位移；
+ *   topAlong / backAlong：沿牌架由遠到近、topAxis / backAxis：垂直於牌架由外往內的線段（上漸層用）；
+ *   farSeam：遠端那條接縫在牌頂、牌背上的線段（被切掉就是 null）；innerEdge：牌背靠桌面那條邊。
+ */
+
+/**
+ * 側邊牌架上佔 [u, u + 1] 的那張牌。
+ * @param {number} position 1 右、3 左
+ * @param {number} u 遠端為 0
+ * @param {{clipY?: number, end?: boolean}} [o] end：連近端那一面一起算
+ * @returns {SideSlat}
+ */
+export function sideSlat(position, u, o = {}) {
+  const g = sideModel(position);
+  const clipY = o.clipY ?? g.clipY;
+  const xa = sideSeamX(position, u);
+  const xb = sideSeamX(position, u + 1);
+  const yAt = (/** @type {'outer'|'mid'|'inner'} */ line, /** @type {number} */ x) => sideLineY(g, line, x);
+  const xOuterAt = (/** @type {number} */ y) => g.outer[0] + g.outer[1] * (y - g.y0);
+  const ymA = yAt('mid', xa);
+  const ymB = yAt('mid', xb);
+  const yiA = yAt('inner', xa);
+  const yiB = yAt('inner', xb);
+  const top = clipBelow([[xa, ymA], [xOuterAt(ymA), ymA], [xOuterAt(ymB), ymB], [xb, ymB]], clipY);
+  const back = clipBelow([[xa, ymA], [xb, ymB], [xb, yiB], [xa, yiA]], clipY);
+  const end = o.end ? clipBelow([[xb, ymB], [xOuterAt(ymB), ymB], [xOuterAt(ymB), yiB], [xb, yiB]], clipY) : [];
+  const pts = [...top, ...back, ...end];
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  const bx = xs.length ? Math.min(...xs) : Math.min(xa, xb);
+  const by = ys.length ? Math.min(...ys) : clipY;
+  const bounds = { x: bx, y: by, w: (xs.length ? Math.max(...xs) : Math.max(xa, xb)) - bx, h: (ys.length ? Math.max(...ys) : clipY) - by };
+  const xm = sideSeamX(position, u + 0.5);
+  const cy = (yAt('outer', xm) + yAt('inner', xm)) / 2;
+  const pitch = { x: xb - xa, y: ymB - ymA };
+  // 垂直於牌架、指向桌心的單位向量（牌架方向是 (b, 1)）
+  const s = position === POSITION.LEFT ? 1 : -1;
+  const nl = Math.hypot(1, g.mid[1]);
+  const n = [s / nl, (-s * g.mid[1]) / nl];
+  /** 從 p 沿 n 走到另一條邊線 */
+  const across = (/** @type {number[]} */ p, /** @type {'mid'|'inner'} */ line) => {
+    const [a, b] = g[line];
+    const t = (a + b * (p[1] - g.y0) - p[0]) / (n[0] - b * n[1]);
+    return [p, [p[0] + t * n[0], p[1] + t * n[1]]];
+  };
+  return {
+    top, back, end, seams: [xa, xb], cx: xm, cy, pitch, scale: Math.hypot(pitch.x, pitch.y) / 17, bounds,
+    topAlong: [[xm, ymA], [xm, ymB]],
+    backAlong: [[xa, ymA], [xb, ymA]],
+    topAxis: across([xm, yAt('outer', xm)], 'mid'),
+    backAxis: across([xm, yAt('mid', xm)], 'inner'),
+    farSeam: {
+      top: ymA > clipY ? [[xOuterAt(ymA), ymA], [xa, ymA]] : null,
+      back: yiA > clipY ? [[xa, Math.max(ymA, clipY)], [xa, yiA]] : null,
+    },
+    innerEdge: yiA > clipY && yiB > clipY ? [[xa, yiA], [xb, yiB]] : null,
+  };
+}
+
+/**
+ * 側邊牌架上側躺（牌面朝上）的牌：看得到的暗手、副露。中心在那片牌的中心，高度約一張牌沿牌架的落差，
+ * 回傳的是畫面上的外框（畫的時候把直立的牌轉 ±90°，長邊朝桌心）。
+ * @param {number} position
+ * @param {number} u
+ * @returns {Rect & {cx:number, cy:number, scale:number}}
+ */
+export function sideLyingRect(position, u) {
+  const s = sideSlat(position, u, { clipY: -Infinity });
+  const h = Math.abs(s.pitch.y) + 1.5;
+  const w = h * 1.42;
+  return { x: s.cx - w / 2, y: s.cy - h / 2, w, h, cx: s.cx, cy: s.cy, scale: s.scale };
+}
+
+/**
+ * 左右牌架上每張牌佔的 u（遠端 0）。依該家自己的左→右排：副露在左手端（左家＝遠端、右家＝近端），
+ * 剛摸的那張在右手端並隔 gap；暗手與副露之間也隔 gap。參考畫面的 16 張暗手正好佔 u = 0..16。
+ * @param {number} position 1 右、3 左
+ * @param {number} meldCount
+ * @param {number} mainCount
+ * @param {boolean} hasExtra
+ * @returns {{main:number[], melds:number[], extra:number|null}} melds[k]：第 k 組（該家左→右）最靠遠端那張的 u
+ */
+export function sideRackPlan(position, meldCount, mainCount, hasExtra) {
+  const gap = SIDE_RACK.gap;
+  const meldGap = meldCount > 0 ? gap : 0;
+  if (position === POSITION.LEFT) {
+    const start = 3 * meldCount + meldGap;
+    return {
+      melds: Array.from({ length: meldCount }, (_, k) => 3 * k),
+      main: Array.from({ length: mainCount }, (_, j) => start + j),
+      extra: hasExtra ? start + mainCount + gap : null,
+    };
+  }
+  // 右家面朝左：自己的左手在近端，暗手從遠端（u = 0）往近端排，副露接在近端
+  return {
+    main: Array.from({ length: mainCount }, (_, j) => mainCount - 1 - j),
+    melds: Array.from({ length: meldCount }, (_, k) => mainCount + meldGap + 3 * (meldCount - 1 - k)),
+    extra: hasExtra ? -1 - gap : null,
+  };
+}
+
+/**
+ * 對手牌架槽位，依「該玩家自己的左→右」排列，t = 1..16 是沒有副露時的 16 張暗手、t = 17.6 是剛摸的那張。
+ * 上方回傳牌背的框；左右回傳那個位置側躺時的框（中心就是那片牌的中心）。
  * @param {number} position 1 右、2 上、3 左
- * @param {number} t 槽位（可為小數；SIDE_RACK.extraT 是另放那張）
+ * @param {number} t
  * @returns {Rect & {cx:number, cy:number, scale:number}}
  */
 export function rackSlot(position, t) {
@@ -317,13 +483,7 @@ export function rackSlot(position, t) {
     const x = t >= TOP_RACK.slots ? TOP_RACK.extraX : TOP_RACK.x0 + TOP_RACK.dx * (16 - t);
     return { x, y: TOP_RACK.y, w: TOP_RACK.w, h: TOP_RACK.h, cx: x + TOP_RACK.w / 2, cy: TOP_RACK.y + TOP_RACK.h / 2, scale: 1 };
   }
-  const g = position === POSITION.LEFT ? SIDE_RACK.left : SIDE_RACK.right;
-  const cx = g.x0 + g.dx * t;
-  const cy = g.y0 + g.dy * t;
-  const scale = g.s0 + (g.s1 - g.s0) * Math.min(1, t / 16);
-  const w = SIDE_RACK.baseW * scale;
-  const h = SIDE_RACK.baseH * scale;
-  return { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, scale };
+  return sideLyingRect(position, position === POSITION.LEFT ? t - 1 : 16 - t);
 }
 
 // ── 牌桌 ────────────────────────────────────────────────────────────
@@ -420,13 +580,6 @@ export function wallStackShape(position, j, count) {
   const bx = Math.min(...xs);
   const by = Math.min(...ys);
   return { parts, bounds: { x: bx, y: by, w: Math.max(...xs) - bx, h: Math.max(...ys) - by } };
-}
-
-/** 對手副露第 k 組的中心點（佔三個槽位）。 */
-export function rackMeldCenter(/** @type {number} */ position, /** @type {number} */ k) {
-  const a = rackSlot(position, 3 * k);
-  const b = rackSlot(position, 3 * k + 2);
-  return { cx: (a.cx + b.cx) / 2, cy: (a.cy + b.cy) / 2, scale: (a.scale + b.scale) / 2 };
 }
 
 // ── 面板 ────────────────────────────────────────────────────────────

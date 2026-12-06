@@ -131,6 +131,24 @@ test('對手花牌列不碰到牌河與牌架', () => {
   }
 });
 
+test('左右牌架的斜帶不碰到同側的牌牆、花牌與牌河（全都在斜帶內緣朝桌心那一側）', () => {
+  for (const position of [L.POSITION.LEFT, L.POSITION.RIGHT]) {
+    const g = position === L.POSITION.LEFT ? L.SIDE_RACK.left : L.SIDE_RACK.right;
+    const innerX = (/** @type {number} */ y) => g.inner[0] + g.inner[1] * (y - g.y0);
+    /** 這一點在內緣朝桌心那側（左家在右邊、右家在左邊），留 1 px */
+    const inside = (/** @type {number[]} */ p) => (position === L.POSITION.LEFT ? p[0] >= innerX(p[1]) + 1 : p[0] <= innerX(p[1]) - 1);
+    const corners = (/** @type {{x:number,y:number,w:number,h:number}} */ r) => [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
+    for (let j = 0; j < L.WALL.stacks; j++) {
+      for (const part of L.wallStackShape(position, j, 2).parts) {
+        for (const p of part.points) assert.ok(inside(p), `位置 ${position} 第 ${j} 墩碰到牌架 (${p})`);
+      }
+    }
+    for (let i = 0; i < 8; i++) for (const p of corners(L.opponentFlowerRect(position, i))) assert.ok(inside(p), `位置 ${position} 第 ${i} 張花碰到牌架`);
+    const rg = L.RIVER_GRIDS[position];
+    for (const r of L.riverPositions(position, 24)) for (const p of corners({ ...r, w: rg.w, h: rg.h })) assert.ok(inside(p), `位置 ${position} 牌河碰到牌架`);
+  }
+});
+
 /** 牌牆每一墩（滿牆）的範圍 */
 function fullWall(/** @type {number} */ position) {
   return Array.from({ length: L.WALL.stacks }, (_, j) => L.wallStackShape(position, j, 2).bounds);
