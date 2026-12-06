@@ -59,6 +59,14 @@ export function paintScene(ctx, scene, options) {
 export function paintItem(ctx, item, tiles, ps = 1) {
   ctx.save();
   if (item.alpha != null) ctx.globalAlpha = item.alpha;
+  // 整段一起左右滑動的東西（重播的提示列滑進滑出）
+  if (item.shiftX) ctx.translate(item.shiftX, 0);
+  // 只畫在一個矩形裡（重播的「補花」字從中間往兩邊展開）
+  if (item.clip) {
+    ctx.beginPath();
+    ctx.rect(item.clip.x, item.clip.y, item.clip.w, item.clip.h);
+    ctx.clip();
+  }
   switch (item.type) {
     case 'background':
       paintBackground(ctx);
@@ -115,7 +123,7 @@ export function paintItem(ctx, item, tiles, ps = 1) {
       ctx.stroke();
       break;
     case 'text':
-      paintText(ctx, item);
+      paintText(ctx, item, ps);
       break;
     case 'tile':
       tiles.draw(ctx, /** @type {any} */ (item));
@@ -125,6 +133,9 @@ export function paintItem(ctx, item, tiles, ps = 1) {
       break;
     case 'triangle':
       paintTriangle(ctx, item);
+      break;
+    case 'pointer':
+      paintPointer(ctx, item, ps);
       break;
     case 'polygon': {
       const pts = /** @type {Array<[number, number]>} */ (item.points ?? []);
@@ -453,38 +464,53 @@ function paintBubble(ctx, item, ps) {
  * @param {SceneItem} item
  */
 function paintBand(ctx, item) {
+  // 量自參考影片（同一個畫面有、沒有提示列時逐列比亮度）：
+  //   帶子上方約 110 px 由透明漸暗到 38%；帶子裡是暗紅褐，上緣暗 65%、下緣暗 80%；
+  //   上緣一條 4 px 的紅褐線。
   const { y, h } = item;
+  const fade = 110;
+  const f = ctx.createLinearGradient(0, y - fade, 0, y);
+  f.addColorStop(0, 'rgba(0,0,0,0)');
+  f.addColorStop(1, 'rgba(0,0,0,0.38)');
+  ctx.fillStyle = f;
+  ctx.fillRect(0, y - fade, WIDTH, fade);
   const g = ctx.createLinearGradient(0, y, 0, y + h);
-  g.addColorStop(0, 'rgba(3,10,14,0.30)');
-  g.addColorStop(0.5, 'rgba(3,10,14,0.62)');
-  g.addColorStop(1, 'rgba(3,10,14,0.30)');
+  g.addColorStop(0, 'rgba(25,0,0,0.65)');
+  g.addColorStop(1, 'rgba(8,0,0,0.8)');
   ctx.fillStyle = g;
   ctx.fillRect(0, y, WIDTH, h);
-  const line = ctx.createLinearGradient(0, 0, WIDTH, 0);
-  line.addColorStop(0, 'rgba(212,168,75,0)');
-  line.addColorStop(0.5, 'rgba(212,168,75,0.55)');
-  line.addColorStop(1, 'rgba(212,168,75,0)');
+  const line = ctx.createLinearGradient(0, y, 0, y + 4);
+  line.addColorStop(0, 'rgb(84,60,25)');
+  line.addColorStop(0.5, 'rgb(86,63,28)');
+  line.addColorStop(1, 'rgb(66,29,9)');
   ctx.fillStyle = line;
-  ctx.fillRect(0, y, WIDTH, 1.5);
-  ctx.fillRect(0, y + h - 1.5, WIDTH, 1.5);
+  ctx.fillRect(0, y, WIDTH, 4);
 }
 
 /**
  * @param {CanvasRenderingContext2D} ctx
  * @param {SceneItem} item
+ * @param {number} [ps]
  */
-function paintText(ctx, item) {
+function paintText(ctx, item, ps = 1) {
   ctx.font = font(item.size ?? 16, item.family ?? 'ui', item.weight ?? 'normal');
   ctx.textAlign = item.align ?? 'left';
   ctx.textBaseline = item.baseline ?? 'middle';
   const text = String(item.text ?? '');
   const max = item.maxWidth;
+  // 外光只加在第一層（有外框就加在外框上）
+  if (item.shadow) {
+    ctx.shadowColor = item.shadow.color;
+    ctx.shadowBlur = (item.shadow.blur ?? 0) * ps;
+  }
   if (item.stroke) {
     ctx.lineJoin = 'round';
     ctx.lineWidth = item.strokeWidth ?? 3;
-    ctx.strokeStyle = item.stroke;
+    ctx.strokeStyle = styleOf(ctx, item.stroke);
     if (max) ctx.strokeText(text, item.x, item.y, max);
     else ctx.strokeText(text, item.x, item.y);
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
   }
   ctx.fillStyle = styleOf(ctx, item.color ?? THEME.panel.text);
   if (max) ctx.fillText(text, item.x, item.y, max);
@@ -592,6 +618,67 @@ function paintIcon(ctx, item) {
     default:
       break;
   }
+}
+
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {SceneItem} item
+ * @param {number} ps 像素倍率（陰影要自己乘）
+ */
+function paintPointer(ctx, item, ps) {
+  // 參考影片：上寬下尖的長三角（寬 21、高 24），左半橘、右半深紅，外圈淡黃光暈，尖端壓到牌的上緣
+  const { cx, tipY } = item;
+  const w = item.w ?? 21;
+  const h = item.h ?? 24;
+  const top = tipY - h;
+  const path = () => {
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, top);
+    ctx.lineTo(cx + w / 2, top);
+    ctx.lineTo(cx, tipY);
+    ctx.closePath();
+  };
+  ctx.save();
+  ctx.fillStyle = 'rgba(70,60,10,0.45)';
+  ctx.beginPath();
+  ctx.ellipse(cx, tipY + 2, 3.5, 1.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 光暈：三角上半部外面一圈黃，往外 6–8 px 才淡掉（影片 25.5 秒蓋在對家花牌上，牌面都染成黃色）
+  const gy = top + h * 0.35;
+  ctx.save();
+  ctx.translate(cx, gy);
+  ctx.scale(w / 2 + 8, h / 2 + 6);
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  halo.addColorStop(0, 'rgba(255,238,140,0.95)');
+  halo.addColorStop(0.65, 'rgba(255,236,140,0.85)');
+  halo.addColorStop(1, 'rgba(255,240,170,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  path();
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(255,236,120,0.9)';
+  ctx.shadowBlur = 4 * ps;
+  ctx.strokeStyle = 'rgba(255,226,120,0.95)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.shadowColor = 'transparent';
+  path();
+  ctx.clip();
+  const left = ctx.createLinearGradient(cx - w / 2, 0, cx, 0);
+  left.addColorStop(0, '#eb8a4c');
+  left.addColorStop(0.7, '#f08a5a');
+  left.addColorStop(1, '#e0603a');
+  ctx.fillStyle = left;
+  ctx.fillRect(cx - w / 2, top, w / 2, h);
+  const right = ctx.createLinearGradient(cx, 0, cx + w / 2, 0);
+  right.addColorStop(0, '#b01e16');
+  right.addColorStop(1, '#8a0c0a');
+  ctx.fillStyle = right;
+  ctx.fillRect(cx, top, w / 2, h);
+  ctx.restore();
 }
 
 /**

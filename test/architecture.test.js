@@ -23,7 +23,9 @@ const ALLOWED = {
   // 聲音：照牌局事件、重播時間表與開場動畫的時間點出聲（不改牌局狀態，也不碰 DI）
   audio: ['core', 'runtime', 'view'],
   di: ['core', 'ai', 'runtime', 'view'],
-  browser: ['core', 'ai', 'runtime', 'view', 'di', 'audio'],
+  // 比對：影片與重播畫面的逐元素比對（純像素運算，不碰牌局）
+  compare: [],
+  browser: ['core', 'ai', 'runtime', 'view', 'di', 'audio', 'compare'],
   cli: ['core', 'ai', 'runtime', 'view', 'di'],
 };
 
@@ -31,7 +33,7 @@ const ALLOWED = {
 const NODE_BUILTINS_ALLOWED = new Set(['cli']);
 
 /** 只有這些畫面模組可以碰 DOM／Canvas；其餘畫面模組（場景、版面、點擊判定、文字畫面）必須是純函式 */
-const DOM_MODULES = new Set(['view/canvas-view.js', 'view/canvas-painter.js', 'view/tile-painter.js', 'view/preview.js', 'browser/main.js']);
+const DOM_MODULES = new Set(['view/canvas-view.js', 'view/canvas-painter.js', 'view/tile-painter.js', 'view/preview.js', 'browser/main.js', 'browser/video-compare.js']);
 
 const DOM_GLOBALS = /(?<![\w$.])(document|window|localStorage|sessionStorage|requestAnimationFrame|cancelAnimationFrame|HTMLElement|HTMLCanvasElement|CanvasRenderingContext2D|OffscreenCanvas)\b(?!\s*:)/g;
 

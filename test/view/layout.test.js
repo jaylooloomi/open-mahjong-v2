@@ -210,3 +210,18 @@ test('對話框都在畫面內，尾巴指向說話的那家', () => {
     }
   }
 });
+
+test('聽牌圓章（影片下家 73.469 宣告）：第 3 格才出現、彈出後每 2.7807 秒連跳兩下', () => {
+  const F = 59.711;
+  const age = (/** @type {number} */ k) => (k - 4387) / F;  // 宣告在第 4387 格
+  assert.equal(L.readyBadgeMotion(age(4389)).scale, 0, '第 4389 格還沒出現');
+  assert.ok(Math.abs(L.readyBadgeMotion(age(4390)).scale - 0.42) < 0.01, '第 4390 格出現（42%）');
+  assert.ok(L.readyBadgeMotion(age(4398)).scale > 1.1, '第 8 格最大');
+  assert.equal(L.readyBadgeMotion(age(4406)).scale, 1, '第 16 格回到原大小');
+  // 影片看得到抬起的第一格（±1 格）：4538、4705、4871、5037、5202、5368、5535、5701
+  for (const k of [4538, 4705, 4871, 5037, 5202, 5368, 5535, 5701]) {
+    const lifted = [k - 1, k, k + 1].some((j) => L.readyBadgeMotion(age(j)).lift > 0);
+    assert.ok(lifted, `第 ${k} 格附近在跳`);
+    assert.equal(L.readyBadgeMotion(age(k - 3)).lift, 0, `第 ${k - 3} 格還沒跳`);
+  }
+});

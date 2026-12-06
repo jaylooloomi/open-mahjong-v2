@@ -41,6 +41,17 @@ test('自摸大字：直排 → 橫排 → 「自摸！」；98.6 秒起你的�
   assert.deepEqual(lifted.map((g) => [g.label, g.bounds]), [['4s', [541, 541, 66, 93]]]);
 });
 
+test('按下自摸：綠光繞一圈 → 0.251 秒換成「自摸」印章（0.888 秒消失）；拳頭捏著牌往下，0.345 秒牌才放到桌上', () => {
+  const win = 5835 / 59.711; // 影片第 5835 格按下自摸
+  const glow = (/** @type {number} */ age) => truthAt(win + age).filter((g) => g.type === 'winGlow').map((g) => g.label);
+  assert.deepEqual(glow(0.1), ['swirl']);
+  assert.deepEqual(glow(0.27), ['stamp']);
+  assert.deepEqual(glow(0.8), ['stamp']);
+  assert.deepEqual(glow(0.9), []);
+  assert.equal(tilesIn(win + 0.27, 'win').length, 0, '還捏在手上');
+  assert.equal(tilesIn(win + 0.36, 'win').length, 1, '放到桌上了');
+});
+
 test('推倒：17 張躺平；過場：橫幅、名字緞帶、金色自摸、整排一高一低', () => {
   assert.equal(truthAt(99.9).find((g) => g.type === 'pushRow')?.label, '17');
   const cut = truthAt(100.8);

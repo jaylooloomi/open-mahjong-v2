@@ -111,7 +111,9 @@ test('可以吃碰時，可取的那張牌放大在出牌那家旁邊（對家�
   assert.equal(spot[0].label, 'E');
   assert.equal(spot[0].seat, 2);
   const [x, y, w, h] = spot[0].bounds;
-  assert.deepEqual([x + w / 2, y + h / 2], [L.CLAIM_SPOTLIGHT.cx, L.CLAIM_SPOTLIGHT.cy]);
+  // 牌在黑色圓盤裡偏右下 (0.6, 0.55)（影片 19 次出牌量的牌面四邊）
+  const near = (/** @type {number} */ a, /** @type {number} */ b) => Math.abs(a - b) < 0.02;
+  assert.ok(near(x + w / 2, L.CLAIM_SPOTLIGHT.cx + L.DISCARD_POP.tileDx) && near(y + h / 2, L.CLAIM_SPOTLIGHT.cy + L.DISCARD_POP.tileDy), `${x + w / 2},${y + h / 2}`);
   for (const name of ['turn', 'ready', 'longRivers', 'settlement']) {
     assert.equal(groundTruth(buildScene(buildFixture(name))).filter((t) => t.area === 'claim').length, 0, name);
   }

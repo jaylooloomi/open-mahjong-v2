@@ -5,12 +5,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ReplayModel } from '../../src/runtime/replay.js';
+import { snapToFrame } from '../../src/core/script.js';
 import { VIDEO_HAND1 } from '../../src/core/scripts/video-hand1.js';
 import { kindOf, labelOf } from '../../src/core/tiles.js';
 
 const model = new ReplayModel(VIDEO_HAND1);
 const at = (/** @type {number} */ t) => /** @type {any} */ (model.frameAt(t));
 const label = (/** @type {number} */ id) => labelOf(kindOf(id));
+/** 劇本的秒數對齊到影片的格子（第 k 格 = k / 59.711 秒） */
+const fr = (/** @type {number} */ t) => snapToFrame(VIDEO_HAND1, t);
 
 test('開場：抓位、玩家資訊、四輪配牌（128 → 64）、補花理牌（→ 60），20.5 秒莊家摸牌（→ 59）才開始打', () => {
   assert.equal(at(17).ui.stage, 'intro');
@@ -45,7 +48,11 @@ test('四家都有 5 秒倒數，從摸牌（第一手從補花理牌後）起�
   assert.equal(at(22.0).ui.turnTimer.seconds, 4);
   assert.equal(at(22.8).ui.turnTimer, null, '出牌後到下一家摸牌前沒有倒數');
   assert.deepEqual(at(23.5).ui.turnTimer, { seat: 2, seconds: 5 });
-  assert.deepEqual(at(27.5).ui.turnTimer, { seat: 0, seconds: 4 });
+  assert.deepEqual(at(27.49).ui.turnTimer, { seat: 0, seconds: 5 }, '影片第 1643 格才變 4（劇本 clocks）');
+  assert.deepEqual(at(27.52).ui.turnTimer, { seat: 0, seconds: 4 });
+  // 沒寫 clocks 的回合：出現後第 62 格才變 4（上家 24.82 秒：第 1482 格出現、1544 格變 4）
+  assert.equal(at(1543 / 59.711).ui.turnTimer?.seconds, 5);
+  assert.equal(at(1544 / 59.711).ui.turnTimer?.seconds, 4);
   assert.equal(at(50.5).ui.turnTimer.seconds, 1, '下家那手想了很久');
   assert.equal(at(51.5).ui.turnTimer, null, '倒數完就消失');
   assert.deepEqual(at(32.0).ui.turnTimer, { seat: 2, seconds: 4 }, '槓完補牌也重新倒數');
@@ -60,9 +67,11 @@ test('出牌放大圈：打出後短暫出現在出牌那家；輪到你決定�
   assert.equal(label(claim.ui.discardPop.tile), 'P');
   assert.equal(claim.ui.buttons.pong, true);
   assert.equal(claim.ui.promptMode, 'main', '提示列在 → 鬧鐘移到正中');
-  // 影片：上家 43.5 打白板，44.0 還是 5、44.5 已經 4
+  // 影片：上家 43.469 打白板，第 2598 格（43.51）才出現鬧鐘，第 2657 格（44.497）還是 5、第 2658 格（44.514）變 4
+  assert.equal(at(fr(43.469) + 1 / 59.711).ui.turnTimer, null, '打牌後第 1 格還沒有提示');
   assert.equal(at(44.0).ui.turnTimer.seconds, 5);
-  assert.equal(at(44.5).ui.turnTimer.seconds, 4);
+  assert.equal(at(2657 / 59.711).ui.turnTimer.seconds, 5);
+  assert.equal(at(2658 / 59.711).ui.turnTimer.seconds, 4);
 });
 
 test('你的提示列：碰後可聽、取消就收起、之後是補聽；吃的提示、自摸', () => {
@@ -73,7 +82,12 @@ test('你的提示列：碰後可聽、取消就收起、之後是補聽；吃�
   assert.equal(afterPong.ui.readyStyle, 'ready');
   assert.equal(at(59.5).ui.promptMode, 'main');
   assert.equal(at(59.5).ui.readyStyle, 'ready');
-  assert.equal(at(60.15).ui.promptMode, 'none', '60.1 按了取消');
+  // 60.06 打出南風：要不要聽的提示列 0.03 秒後起往右滑走，0.12 秒滑完
+  const sliding = at(fr(60.06) + 0.09);
+  assert.equal(sliding.ui.promptMode, 'main', '還看得到正在滑走的提示列');
+  assert.ok(Math.abs(sliding.ui.promptOffset - 0.5) < 1e-6);
+  assert.equal(sliding.ui.promptKind, 'turn');
+  assert.equal(at(60.25).ui.promptMode, 'none');
   assert.equal(at(69.0).ui.readyStyle, 'lateReady');
   assert.equal(at(80.0).ui.readyStyle, 'lateReady');
   assert.equal(at(95.8).ui.buttons.chow, true);
@@ -81,6 +95,127 @@ test('你的提示列：碰後可聽、取消就收起、之後是補聽；吃�
   const tsumo = at(97.0);
   assert.equal(tsumo.ui.buttons.win, true);
   assert.equal(tsumo.ui.buttons.winLabel, '自摸');
+});
+
+test('出牌放大圈的一生（量自影片）：在出牌處縮小出現、0.1 秒飛到定位、停到 0.335 秒、0.1 秒（6 格）飛回牌河落下，指標才出現', () => {
+  // 下家 22.469 打發財（影片第 1342 格），放大圈從 (928,338) 出現
+  const D = fr(22.469);
+  assert.equal(at(D - 0.001).ui.discardPop, null);
+  const born = at(D).ui.discardPop;
+  assert.deepEqual([born.flyIn, born.flyOut, born.from], [0, null, [928, 338]]);
+  assert.ok(Math.abs(at(D + 0.067).ui.discardPop.flyIn - 0.5) < 1e-6);
+  const held = at(D + 0.2).ui.discardPop;
+  assert.deepEqual([held.flyIn, held.flyOut], [1, null]);
+  const out = D + 0.335;
+  assert.ok(Math.abs(at(out + 0.05).ui.discardPop.flyOut - 0.5) < 1e-6, '第 20 格之後飛回牌河（影片每格約走 1/6）');
+  assert.equal(at(out + 0.11).ui.discardPop.flyOut, 1, '第 6 格停在牌河那一格');
+  assert.equal(at(out + 0.11).ui.pointerAge, undefined, '還沒落下沒有指標');
+  const landed = at(out + 0.13).ui;
+  assert.equal(landed.discardPop, null);
+  assert.ok(Math.abs(landed.pointerAge - 0.013) < 1e-6, '第 7 格落進牌河');
+  // 輪到你決定碰：放大圈一直停著，碰的那一刻消失（沒有飛回牌河）
+  assert.equal(at(44.7).ui.discardPop.flyOut, null);
+  assert.equal(at(44.8).ui.discardPop, null);
+  assert.equal(at(44.8).ui.pointerAge, undefined, '被碰走的牌沒有指標');
+  // 你放棄吃：等你摸牌（96.62）才飛回牌河
+  const draw = fr(96.62);
+  assert.equal(at(draw - 0.005).ui.discardPop.flyOut, null);
+  assert.ok(Math.abs(at(draw + 0.05).ui.discardPop.flyOut - 0.5) < 1e-6);
+  // 劇本寫了 out 的（上家 34.619 打二萬，影片第 2086.1 格就起飛，比平常早將近一格；out 不對齊影格）
+  const early = 34.9365;
+  assert.ok(Math.abs(early - (fr(34.619) + 0.335 - 0.9 / 59.711)) < 1e-3, '早 0.9 格');
+  assert.equal(at(early - 0.005).ui.discardPop.flyOut, null);
+  assert.ok(Math.abs(at(early + 0.05).ui.discardPop.flyOut - 0.5) < 1e-6);
+  assert.ok(Math.abs(at(early + 0.12).ui.pointerAge - 0.003) < 1e-6, '第 7 格落進牌河');
+});
+
+test('放大圈飛回牌河：直線飛到那一格牌的中間（牌高 0.33 處），縮到 0.30（影片左家 67.95→68.06 落在 (437,335)）', async () => {
+  const { buildScene } = await import('../../src/view/scene.js');
+  const L = await import('../../src/view/layout.js');
+  const disk = (/** @type {number} */ t) => /** @type {any} */ (buildScene(at(t)).items.find((it) => it.gt?.type === 'pop'));
+  const out = fr(67.619) + 0.335;
+  const start = disk(out);
+  assert.deepEqual([start.cx, start.cy], [298, 323.5]);
+  const mid = disk(out + 0.05);
+  const end = { cx: 313 + 3 * 36 + 35 / 2, cy: 318 + 51 * 0.33 };
+  assert.ok(Math.abs(mid.cx - (298 + end.cx) / 2) < 1e-3 && Math.abs(mid.cy - (323.5 + end.cy) / 2) < 1e-3);
+  assert.ok(Math.abs(mid.r - (L.DISCARD_POP.r - 2) * 0.65) < 1e-3, '半路縮到 0.65 倍');
+  assert.ok(Math.abs(end.cx - 437) <= 2 && Math.abs(end.cy - 335) <= 1, '落點對上影片');
+});
+
+test('你出牌的手牌動畫（量自影片）：拿起、手牌留空位兩邊讓開、牌移到放開處；放開後合攏、摸到的那張插進去', async () => {
+  const { buildScene } = await import('../../src/view/scene.js');
+  const L = await import('../../src/view/layout.js');
+  // 29.169 打紅中，28.89 拿起
+  const pick = fr(28.89);
+  assert.equal(at(pick - 0.04).ui.handMotion, undefined);
+  const lifting = at(pick + 0.03).ui;
+  assert.equal(label(lifting.handMotion.lifted), 'C');
+  assert.ok(Math.abs(lifting.handMotion.spread - 0.3) < 1e-6);
+  assert.equal(lifting.drag.move, 0, '先停在原位上方 0.05 秒');
+  const frame = at(pick + 0.11);
+  assert.ok(Math.abs(frame.ui.drag.move - 0.6) < 1e-6);
+  const hand = frame.observation.seats[0].hand;
+  const r = hand.indexOf(frame.ui.handMotion.lifted);
+  const xs = L.bottomHandXs(0, hand.length);
+  const scene = buildScene(frame);
+  const row = scene.items.filter((it) => it.gt?.area === 'hand');
+  assert.equal(row.length, hand.length - 1, '拿起的那張留空位');
+  assert.equal(row.find((it) => it.gt.index === r - 1).x, xs[r - 1] - 8, '左邊的往左讓 8');
+  assert.equal(row.find((it) => it.gt.index === r + 1).x, xs[r + 1] + 9, '右邊的往右讓 9');
+  const drawn = scene.items.find((it) => it.gt?.area === 'drawn');
+  assert.equal(drawn.x, L.HAND.extraX, '另放的那張不動');
+  const drag = scene.items.filter((it) => it.gt?.area === 'drag');
+  assert.equal(drag.length, 1);
+  const x0 = xs[r] + 32.5;
+  assert.ok(Math.abs(drag[0].x + 32.5 - (x0 + (899 - x0) * 0.6)) < 1e-6);
+  assert.ok(Math.abs(drag[0].y + 56.5 - (481 + (397 - 481) * 0.6)) < 1e-6);
+  // 放開後：0.034–0.117 秒合攏，摸到的那張 0.04–0.13 秒不畫
+  const D = fr(29.169);
+  const closing = at(D + 0.08);
+  assert.ok(closing.ui.handMotion.closing > 0.5 && closing.ui.handMotion.closing < 0.6);
+  assert.equal(closing.ui.handMotion.drawnHidden, true);
+  assert.equal(buildScene(closing).items.filter((it) => it.gt?.area === 'hand').length, closing.observation.seats[0].hand.length - 1);
+  assert.equal(at(D + 0.14).ui.handMotion, undefined);
+  const after = buildScene(at(D + 0.14)).items.filter((it) => it.gt?.area === 'hand');
+  const xsAfter = L.bottomHandXs(0, after.length);
+  assert.ok(after.every((it) => it.x === xsAfter[it.gt.index]), '回到靠右對齊的位置');
+});
+
+test('提示列從右邊滑進來（0.117 秒），打牌後 0.03 秒起往右滑走（0.12 秒）；滑動時整段一起移', async () => {
+  const { buildScene } = await import('../../src/view/scene.js');
+  // 上家 43.469 打牌，劇本寫影片第 2598 格（43.509）才出現碰的提示：之前手牌照別家回合畫（整排灰、沒有變暗）
+  const shown = fr(43.509);
+  const early = at(shown - 0.005);
+  assert.equal(early.ui.promptOffset, undefined);
+  assert.equal(early.observation.request, null);
+  const sliding = at(shown + 0.031);
+  assert.ok(Math.abs(sliding.ui.promptOffset - (1 - 0.031 / 0.117)) < 1e-6);
+  assert.equal(at(43.64).ui.promptOffset, 0, '第 2606 格到定位');
+  const band = buildScene(sliding).items.filter((it) => it.type === 'band' || it.gt?.area === 'actionBar');
+  assert.ok(band.length > 3 && band.every((it) => Math.abs(it.shiftX - sliding.ui.promptOffset * 1150) < 1e-6));
+  assert.equal(buildScene(sliding).hits.filter((h) => h.target?.kind === 'button').length, 0, '滑動中不能按');
+  // 碰完接著要不要聽：換內容，不再滑
+  assert.equal(at(44.8).ui.promptOffset, undefined);
+});
+
+test('放棄吃（影片 96.44）：提示列當格就往右滑，鬧鐘停在當時的秒數、0.012 秒後起 0.19 秒內淡掉、留在桌面正中', async () => {
+  const { buildScene } = await import('../../src/view/scene.js');
+  const L = await import('../../src/view/layout.js');
+  const pass = fr(96.44);
+  const shown = at(pass - 0.01).ui;
+  assert.equal(shown.promptMode, 'main');
+  const a = at(pass + 0.05).ui;
+  assert.ok(Math.abs(/** @type {number} */ (a.promptOffset) - 0.05 / 0.12) < 1e-6, '沒有打牌後那 0.03 秒的等待');
+  assert.ok(a.timer && Math.abs(/** @type {number} */ (a.timer.fade) - (0.05 - 0.012) / 0.19) < 1e-6);
+  assert.equal(a.timer?.seconds, (shown.turnTimer ?? shown.timer)?.seconds, '停在當時的秒數');
+  // 提示列滑完了（0.12 秒），鬧鐘還在桌面正中淡掉
+  const late = at(pass + 0.15);
+  const clock = /** @type {any} */ (buildScene(late).items.find((it) => it.gt?.type === 'timer'));
+  assert.deepEqual([clock.cx, clock.cy], [L.TURN_TIMER.raised.cx, L.TURN_TIMER.raised.cy]);
+  assert.ok(clock.alpha > 0 && clock.alpha < 0.5);
+  // 還沒淡完，第 5769 格你摸牌、新的鬧鐘就接上（影片 96.615）
+  assert.equal(at(fr(96.62) + 0.005).ui.timer?.fade, undefined);
 });
 
 test('別家吃碰槓聽喊聲；下家吃完打 5 筒聽牌', () => {
@@ -104,11 +239,23 @@ test('自摸後依序（時間照影片）：綠光、自摸大字、推倒、�
   assert.equal(s.ui.stage, 'settlement');
   assert.deepEqual(s.ui.settlement.result.netDeltas, [2975, -1300, -1100, -1100]);
   assert.equal(at(105.2).ui.stage, 'settlement');
-  assert.ok(Math.abs(at(98.8).ui.winSequence.stageAge - 0.8) < 1e-9, '每一段從 0 起算');
+  assert.ok(Math.abs(at(fr(97.72) + 0.28 + 0.8).ui.winSequence.stageAge - 0.8) < 1e-9, '每一段從 0 起算');
   const r = at(105.4);
   assert.equal(r.ui.stage, 'reveal');
   assert.equal(r.observation.phase, 'end');
   assert.equal(r.ui.replay.reward, 3);
+});
+
+test('自摸後別家的手牌先蓋著，按下後第 56 格（0.938 秒，影片 98.66）三家一起翻開', () => {
+  const win = fr(97.72);
+  const before = at(win + 0.93).observation;
+  assert.ok(Array.isArray(before.seats[0].hand), '你的手牌照樣看得到');
+  for (const seat of [1, 2, 3]) {
+    assert.equal(before.seats[seat].hand, null, `座位${seat} 還蓋著`);
+    assert.ok(before.seats[seat].concealedCount > 0, '張數不變，照樣畫牌背');
+  }
+  const after = at(win + 0.95).observation;
+  for (const seat of [1, 2, 3]) assert.ok(Array.isArray(after.seats[seat].hand), `座位${seat} 翻開`);
 });
 
 test('全開看牌的牌牆：照影片逐張抄錄的剩餘 50 張（下方 1 張、左方 18 墩、上方 7 墩，右方摸完）', () => {

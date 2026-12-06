@@ -103,15 +103,25 @@ test('被吃碰槓拿走的捨牌不留在牌河，後面的牌往前補', () =>
   }
 });
 
-test('最新一張捨牌上方有紅色倒三角（參考影片，不加外框）；宣告聽牌的捨牌有「聽」標記', () => {
+test('最新一張捨牌上方有長三角指標、尖端壓到牌的上緣（參考影片，不加外框）；宣告聽牌的捨牌有「聽」標記', () => {
   const frame = buildFixture('ready');
   const scene = buildScene(frame);
   const last = /** @type {{seat:number, tile:number}} */ (frame.observation.lastDiscard);
   assert.equal(scene.items.filter((it) => it.type === 'tile' && it.outline === 'latest').length, 0);
-  const marks = scene.items.filter((it) => it.type === 'triangle' && it.forTileId === last.tile);
+  const marks = scene.items.filter((it) => it.type === 'pointer' && it.forTileId === last.tile);
   assert.equal(marks.length, 1);
-  assert.equal(marks[0].dir, 'down');
-  assert.equal(marks[0].fill, '#ff4d2e');
+  const tile = scene.items.find((it) => it.type === 'tile' && it.tileId === last.tile);
+  assert.ok(tile);
+  // 影片：寬 21、高 24，停在最上面時尖端在牌上緣上方 1.5 px、比牌中心偏右 1 px
+  assert.equal(marks[0].tipY, tile.y - 1.5);
+  assert.equal(marks[0].cx, tile.x + tile.w / 2 + 1);
+  assert.deepEqual([marks[0].w, marks[0].h], [21, 24]);
+  // 落進牌河後一上一下地跳：先停 0.2 秒，0.6 秒時最低（往下 14 px），1 秒回到最上面
+  const bob = (/** @type {number} */ age) => buildScene({ ...frame, ui: { ...frame.ui, pointerAge: age } }).items.find((it) => it.type === 'pointer' && it.forTileId === last.tile)?.tipY;
+  assert.equal(bob(0.1), tile.y - 1.5);
+  assert.equal(bob(0.6), tile.y - 1.5 + 14);
+  assert.equal(bob(0.4), tile.y - 1.5 + 7);
+  assert.equal(bob(1.0), tile.y - 1.5);
   const readyTile = frame.observation.seats[1].discards.find((d) => d.readyDeclared);
   assert.ok(readyTile);
   assert.ok(scene.items.some((it) => it.type === 'text' && it.text === '聽' && it.forTileId === readyTile.tile));

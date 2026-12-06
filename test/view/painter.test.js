@@ -127,6 +127,23 @@ test('牌面圖案：萬子是數字＋紅色萬，字牌與花牌寫上名稱',
   for (let kind = 9; kind < 27; kind++) assert.deepEqual(texts(kind), [], NAMES[kind]);
 });
 
+test('七條（量自影片放大圈 55.0、58.3）：竹節細、每根三環，中間一行紅一根接兩根黑，兩側各兩根綠', () => {
+  const ctx = mockContext();
+  // 放大圈的圖案框 72×97.76（牌面 80×104 去掉邊）
+  paintFace(ctx, 24, 72, 97.76, 'pop');
+  const rings = ctx.calls.filter((c) => c[0] === 'arc');
+  assert.equal(rings.length, 21, '7 根 × 3 環');
+  const xs = [...new Set(rings.map((c) => Math.round(Number(c[1]) * 10) / 10))].sort((a, b) => a - b);
+  // 三列中心：牌面 x 16.25、40、63.5 → 圖案框 12.4、36、59.6
+  assert.deepEqual(xs.map((x) => Math.round(x)), [12, 36, 60]);
+  const ys = rings.map((c) => Number(c[2]));
+  // 中間一行從圖案框頂端附近排到底（牌面 y 5–99）
+  assert.ok(Math.min(...ys) < 9 && Math.max(...ys) > 88, `${Math.min(...ys)}–${Math.max(...ys)}`);
+  // 環的外徑約 10.5 px（S 的 0.14 倍）
+  const r = Number(rings[0][3]);
+  assert.ok(r > 3 && r < 4.2, String(r));
+});
+
 test('牌面依像素大小快取，倍率改變時重畫', () => {
   let created = 0;
   const faces = mockContext();

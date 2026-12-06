@@ -14,6 +14,7 @@ import { TOKENS, viewToken } from '../di/tokens.js';
 import { ReplayModel, ReplayPlayer } from '../runtime/replay.js';
 import { CanvasView } from '../view/canvas-view.js';
 import { buildScene, groundTruth } from '../view/scene.js';
+import { VideoComparer, VideoFrames, describe, summarize } from './video-compare.js';
 
 /** @typedef {import('../runtime/session.js').Session} Session */
 /** @typedef {import('../runtime/human.js').HumanController} HumanController */
@@ -466,6 +467,33 @@ replaySeek.addEventListener('input', () => {
   player.seek(player.start + (Number(replaySeek.value) / 1000) * (player.end - player.start));
 });
 
+// ------------------------------------------------------------ 影片比對
+
+/** @type {VideoComparer|null} */
+let comparer = null;
+
+/** 比對前先確定在重播（預設影片第一局，停在原地） @param {string} [id] */
+async function ensureReplay(id) {
+  if (!replay || (id && replay.id !== id)) await startReplay(id ?? 'video-hand1', { play: false });
+  replay?.player.pause();
+}
+
+function videoComparer() {
+  comparer ??= new VideoComparer({
+    frames: new VideoFrames({ doc: document }),
+    render: (t) => {
+      if (!replay) return null;
+      replay.player.pause();
+      replay.player.seek(t);
+      return replay.view.captureImageData();
+    },
+  });
+  return comparer;
+}
+
+/** @param {import('./video-compare.js').Sample} s */
+const sampleText = (s) => ({ t: s.t, score: Math.round(s.score * 1000) / 1000, counted: s.counted, failures: s.failures.map(describe) });
+
 // ------------------------------------------------------------ 給外部程式的 API
 
 const api = {
@@ -555,6 +583,31 @@ const api = {
   },
   /** @param {{resume?: boolean}} [options] */
   replayStop: (options) => stopReplay(options),
+  /**
+   * 跟參考影片逐元素比對（伺服器要用 --video 啟動）。重播可以早或晚 tolerance 秒（預設 0.1）。
+   * 例如 await sandbox.compare.run({from: 20.5, to: 98, step: 0.5})
+   */
+  compare: {
+    /** @param {number} t @param {{id?: string, tolerance?: number}} [options] */
+    at: async (t, { id, tolerance } = {}) => {
+      await ensureReplay(id);
+      return sampleText(await videoComparer().at(t, { tolerance }));
+    },
+    /** @param {{id?: string, from: number, to: number, step?: number, tolerance?: number, target?: number}} options */
+    run: async ({ id, target, ...options }) => {
+      await ensureReplay(id);
+      await videoComparer().run(options);
+      return summarize(videoComparer().last, { target });
+    },
+    /** 上一次 run 的第 t 秒（全部計分元素的細節） @param {number} t */
+    sample: (t) => comparer?.last.find((s) => Math.abs(s.t - t) < 1e-6) ?? null,
+    /** 第 t 秒的影片像素（data URL；除錯用） @param {number} t */
+    videoFrame: async (t) => {
+      const frames = /** @type {VideoFrames} */ (videoComparer().frames);
+      await frames.imageAt(t);
+      return frames.canvas.toDataURL('image/png');
+    },
+  },
   /** NDJSON 事件紀錄 */
   getLog: () => eventLog.toNdjson(),
   /** 聲音：狀態、重播的聲音時間表與最近放過的聲音、開關 */

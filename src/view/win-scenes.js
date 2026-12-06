@@ -1,9 +1,10 @@
 // @ts-check
 /**
  * 胡牌之後的畫面。位置、大小、顏色與時間逐格量自參考影片第一局（97.7–110.8 秒）：
- *   winGrab    0–0.3 秒   按下自摸：提示列收起，畫面轉暗，中間一圈綠光
- *   winText    0.3–1.9 秒 綠色「自摸」大字（直排 → 橫排 →「自摸！」），一隻手把胡的那張牌拿起來；
- *                          0.6 秒起你的手牌換成整排（副露、手牌、隔開的胡牌）
+ *   winGrab    0–0.3 秒   按下自摸：提示列收起，畫面轉暗，一圈很粗的綠光從下方繞一圈；
+ *                          0.25 秒綠光換成「自摸」印章，一隻手捏著發光的胡牌從桌面中間往下放
+ *   winText    0.3–1.9 秒 綠色「自摸」大字（直排 → 橫排 →「自摸！」），牌放在你的手牌上、手張開往右下收；
+ *                          0.6 秒起你的手牌換成整排（副露、手牌、隔開的胡牌），0.66 秒別家的手牌一起翻開
  *   winPush    1.9–2.5 秒 畫面更暗，雙手把整排牌推倒
  *   winCutIn   2.5–5.05 秒 綠色橫幅過場：名字緞帶、金色「自摸」、推倒的整排牌一高一低；白光一閃後贏家人物出現
  *   settlement 5.05–7.6 秒 紅底結算面板：戰力往上數、輸家的幣飛向贏家
@@ -161,28 +162,156 @@ function goldWord(b, x, y, text, size, alpha = 1) {
   return b.text(x, y, text, { size, weight: 900, align: 'center', family: 'tile', color: fill, stroke: '#5a2d00', strokeWidth: Math.max(4, Math.round(size * 0.08)), alpha });
 }
 
+/** 卡通手張開的手指（根部、指尖、粗細）：推牌、放下胡牌之後 */
+const OPEN_FINGERS = Object.freeze(/** @type {Array<[number[], number[], number]>} */ ([
+  [[-30, -30], [-40, -108], 24], [[-6, -34], [-8, -124], 25], [[18, -32], [24, -110], 23], [[38, -22], [50, -84], 20], [[-42, 8], [-86, -38], 26],
+]));
+
+/**
+ * 捏著牌的拳頭（手背朝外，食指與中指往上夾著牌，其他手指彎著）。外形量自影片 98.0 秒
+ * （掌心 (621,371)、放大 1.4 倍）：中指尖 176、食指尖 190，大拇指往左鼓到 488，右緣 703，
+ * 手腕寬約 140、底下斜斜淡掉（左 556、右 597）；食指與中指之間露出一條發白光的牌（568–586 × 198–239）。
+ * 沒有描邊，膚色中間亮、邊緣偏橘（影片 (255,213,171) → (255,170,130)）。
+ */
+const FIST = Object.freeze({
+  back: /** @type {number[][]} */ ([
+    [-56, -92], [-38, -96], [-24, -98], [-6, -100], [10, -98], [26, -92], [46, -78], [56, -58], [59, -30], [59, 0], [55, 25], [51, 48],
+    [-50, 48], [-55, 39], [-61, 32], [-69, 25], [-76, 18], [-82, 4], [-86, -4], [-91, -11], [-95, -18], [-95, -32], [-89, -46], [-78, -61], [-70, -75], [-58, -78],
+  ]),
+  /** 無名指、小指彎著的指節 */
+  knuckles: /** @type {Array<[number[], number[], number]>} */ ([[[8, -80], [6, -96], 22], [[32, -64], [30, -82], 20]]),
+  /** 食指、中指 */
+  fingers: /** @type {Array<[number[], number[], number]>} */ ([[[-47, -84], [-47, -122], 17], [[-12, -90], [-18, -131], 19]]),
+  /** 捏著的牌（大半被手指擋住） */
+  tile: /** @type {number[][]} */ ([[-56, -125], [-25, -125], [-25, -92], [-56, -92]]),
+  wrist: /** @type {number[][]} */ ([[-50, 40], [50, 40], [49, 128], [40, 160], [-48, 132], [-56, 118]]),
+});
+
 /**
  * 卡通手（指尖朝 angle 方向；angle = 0 指尖朝上，正值順時針）。
- * @param {Builder} b @param {{x:number, y:number, angle:number, scale:number, flip?:boolean}} o x、y 是掌心
+ * @param {Builder} b
+ * @param {{x:number, y:number, angle:number, scale:number, flip?:boolean, wrist?:number, closed?:boolean}} o
+ *   x、y 是掌心；wrist：手腕往下多長；closed：捏著發光的牌的拳頭
  */
 function cartoonHand(b, o) {
   const c = Math.cos(o.angle);
   const s = Math.sin(o.angle);
   const f = o.flip ? -1 : 1;
   const P = (/** @type {number} */ x, /** @type {number} */ y) => [o.x + (f * x * c - y * s) * o.scale, o.y + (f * x * s + y * c) * o.scale];
+  if (o.closed) {
+    fist(b, P, o.scale);
+    return;
+  }
   const skin = '#f7c9a8';
   const edge = '#d9987a';
-  /** 手指：根部、指尖、粗細 */
-  const fingers = /** @type {Array<[number[], number[], number]>} */ ([
-    [[-30, -30], [-40, -108], 24], [[-6, -34], [-8, -124], 25], [[18, -32], [24, -110], 23], [[38, -22], [50, -84], 20], [[-42, 8], [-86, -38], 26],
-  ]);
-  for (const [a, z, w] of fingers) {
+  if (o.wrist) b.push({ type: 'polygon', points: [[-58, 55], [48, 55], [46, 96 + o.wrist], [-58, 96 + o.wrist]].map(([x, y]) => P(x, y)), fill: skin, stroke: edge, lineWidth: 2 });
+  for (const [a, z, w] of OPEN_FINGERS) {
     const [x1, y1] = P(a[0], a[1]);
     const [x2, y2] = P(z[0], z[1]);
     b.push({ type: 'line', x1, y1, x2, y2, stroke: edge, lineWidth: (w + 3) * o.scale, lineCap: 'round' });
     b.push({ type: 'line', x1, y1, x2, y2, stroke: skin, lineWidth: w * o.scale, lineCap: 'round' });
   }
-  b.push({ type: 'polygon', points: [[-50, 14], [-42, -34], [44, -36], [56, 2], [50, 96], [-44, 96]].map(([x, y]) => P(x, y)), fill: skin, stroke: edge, lineWidth: 2 });
+  const palm = [[-50, 14], [-42, -34], [44, -36], [56, 2], [50, 96], [-44, 96]];
+  b.push({ type: 'polygon', points: palm.map(([x, y]) => P(x, y)), fill: skin, stroke: edge, lineWidth: 2 });
+}
+
+/**
+ * 捏著發光的牌的拳頭（見 FIST）。
+ * @param {Builder} b @param {(x: number, y: number) => number[]} P 手的座標 → 畫面 @param {number} scale
+ */
+function fist(b, P, scale) {
+  const pts = (/** @type {number[][]} */ list) => list.map(([x, y]) => P(x, y));
+  // 手背中間亮、往外偏橘；手腕接著同一個顏色往下變淡
+  const [cx, cy] = P(0, 0);
+  const skin = { kind: 'radial', x0: cx, y0: cy, r0: 0, x1: cx, y1: cy, r1: 130 * scale, stops: [[0, '#ffd8b0'], [0.6, '#ffc69e'], [1, '#ffae86']] };
+  const [wx0, wy0] = P(0, 96);
+  const [wx1, wy1] = P(0, 160);
+  b.push({ type: 'polygon', points: pts(FIST.wrist), fill: { kind: 'linear', x0: wx0, y0: wy0, x1: wx1, y1: wy1, stops: [[0, '#ffcda4'], [0.45, '#ffdcc2'], [1, 'rgba(255,236,222,0)']] } });
+  b.push({ type: 'polygon', points: pts(FIST.back), fill: skin });
+  const finger = (/** @type {[number[], number[], number]} */ [a, z, w]) => {
+    const [x1, y1] = P(a[0], a[1]);
+    const [x2, y2] = P(z[0], z[1]);
+    b.push({ type: 'line', x1, y1, x2, y2, stroke: skin, lineWidth: w * scale, lineCap: 'round' });
+  };
+  FIST.knuckles.forEach(finger);
+  b.push({ type: 'polygon', points: pts(FIST.tile), fill: '#fffaf3', shadow: { color: 'rgba(150,205,255,0.95)', blur: 14 } });
+  FIST.fingers.forEach(finger);
+}
+
+/**
+ * 自摸那隻手的路徑（量自影片 97.97–98.21 秒每格膚色的框）：按下自摸後第 15 格（0.251 秒）拳頭捏著發光的牌、
+ * 指尖朝上出現在桌面中間，逐格往下滑到你的手牌；第 21 格（0.352 秒）牌已經放在桌上，手張開
+ * 一邊往右下一邊歪向左上，0.606 秒收到右下角。
+ * [按下後幾秒, 掌心 x, 掌心 y, 角度]（掌心 = 框的中間往右 14.5、指尖往下 195；發光的牌在掌心左 43、上 160）
+ */
+const GRAB_PATH = Object.freeze(/** @type {Array<[number, number, number, number]>} */ ([
+  [0.251, 621, 355, 0], [0.268, 621, 371, 0], [0.285, 622, 429, 0], [0.301, 622.5, 456, 0], [0.318, 623.5, 548, 0], [0.335, 623.5, 575, 0],
+  [0.352, 639, 668, -0.05], [0.368, 641.5, 694, -0.08], [0.385, 657, 714, -0.12], [0.402, 660, 714, -0.15],
+  [0.419, 678.5, 749, -0.2], [0.452, 694.5, 747, -0.25], [0.606, 790, 705, -0.45],
+]));
+/** 手的大小與手腕長度（張開之後手腕伸出畫面） */
+const GRAB_HAND = Object.freeze({ scale: 1.4, wrist: 110 });
+/** 胡的那張放到桌上的時間（影片第 5855 格還捏在手上、第 5856 格已經在桌上） */
+const GRAB_PLACE = 0.345;
+
+/**
+ * 自摸那隻手：按下自摸後 age 秒的位置（還沒出現回 null）。
+ * @param {number} age
+ * @returns {{x:number, y:number, angle:number, scale:number, wrist:number, closed:boolean}|null}
+ */
+export function grabHandPose(age) {
+  if (!(age >= GRAB_PATH[0][0])) return null;
+  const lerp = (/** @type {number} */ a, /** @type {number} */ z, /** @type {number} */ p) => a + (z - a) * p;
+  const i = GRAB_PATH.findIndex((k) => k[0] > age);
+  const [a0, x0, y0, r0] = GRAB_PATH[i < 0 ? GRAB_PATH.length - 1 : i - 1];
+  const [a1, x1, y1, r1] = i < 0 ? GRAB_PATH[GRAB_PATH.length - 1] : GRAB_PATH[i];
+  const p = a1 > a0 ? (age - a0) / (a1 - a0) : 0;
+  return { x: lerp(x0, x1, p), y: lerp(y0, y1, p), angle: lerp(r0, r1, p), scale: GRAB_HAND.scale, wrist: GRAB_HAND.wrist, closed: age < GRAB_PLACE };
+}
+
+/** @param {Builder} b @param {number} age 按下自摸後幾秒 */
+function grabHand(b, age) {
+  const pose = grabHandPose(age);
+  if (pose) cartoonHand(b, pose);
+}
+
+/**
+ * 按下自摸後的綠光：很粗的一圈從下方沿左邊、上方繞到右邊（影片第 5834–5843 格，0.134 秒繞完），
+ * 中間空的地方偏右下，右下留一個缺口。外緣橢圓 (575,510) 85×80、內緣 (592,513) 50×43，角度 80° 起（0° 朝右、順時針）。
+ */
+const WIN_SWIRL = Object.freeze({ cx: 575, cy: 510, rx: 85, ry: 80, ix: 592, iy: 513, irx: 50, iry: 43, from: 80, to0: 240, to: 370, grow: 0.134 });
+/**
+ * 手出現那一格（0.251 秒）綠光換成「自摸」印章：綠色圓盤 (574,515) 半徑 87，左上「自」(545,471)、右下「摸」(607,524)，字高約 68，
+ * 到 0.888 秒（影片 98.61）消失。綠光與印章都畫在變暗那層底下（影片裡跟著整個畫面變暗：圓盤剩 (0,62,35)）。
+ */
+const WIN_STAMP = Object.freeze({ cx: 574, cy: 515, r: 87, from: 0.251, to: 0.888, words: /** @type {number[][]} */ ([[545, 471, 80], [607, 524, 78]]) });
+const WIN_GREEN = '#22d979';
+
+/** 綠光或印章（畫在變暗之前） @param {Builder} b @param {number} age 按下自摸後幾秒 @param {string} word */
+function winGlow(b, age, word) {
+  if (age >= WIN_STAMP.to) return;
+  if (age < WIN_STAMP.from) {
+    const S = WIN_SWIRL;
+    const to = S.to0 + (S.to - S.to0) * clamp01(age / S.grow);
+    /** @type {number[][]} */
+    const outer = [];
+    /** @type {number[][]} */
+    const inner = [];
+    for (let deg = S.from; ; deg = Math.min(to, deg + 6)) {
+      const a = (deg * Math.PI) / 180;
+      outer.push([S.cx + S.rx * Math.cos(a), S.cy + S.ry * Math.sin(a)]);
+      inner.push([S.ix + S.irx * Math.cos(a), S.iy + S.iry * Math.sin(a)]);
+      if (deg >= to) break;
+    }
+    b.push({ type: 'polygon', points: [...outer, ...inner.reverse()], fill: WIN_GREEN, gt: { type: 'winGlow', label: 'swirl', area: 'win', seat: null, index: 0 } });
+    return;
+  }
+  const M = WIN_STAMP;
+  b.push({ type: 'circle', cx: M.cx, cy: M.cy, r: M.r, fill: WIN_GREEN, shadow: { color: WIN_GREEN, blur: 10 }, gt: { type: 'winGlow', label: 'stamp', area: 'win', seat: null, index: 1 } });
+  M.words.forEach(([x, y, size], i) => {
+    const fill = { kind: 'linear', x0: 0, y0: y - size / 2, x1: 0, y1: y + size / 2, stops: [[0, '#f8fff0'], [1, '#dff35a']] };
+    b.text(x, y, word[i] ?? '', { size, weight: 900, align: 'center', family: 'tile', color: fill, stroke: '#226100', strokeWidth: Math.round(size * 0.12) });
+  });
 }
 
 /** 「實際胡牌的台數，以結算畫面為主」（右下角小字） @param {Builder} b */
@@ -214,27 +343,24 @@ export function winOverlay(b) {
   const word = winWord(result);
   const t = w.stageAge ?? 0;
   const winner = result.winner;
+  // 按下自摸後幾秒（winGrab 從 0 起算）
+  const age = w.age ?? (w.stage === 'winGrab' ? t : t + 0.28);
   if (w.stage === 'winGrab') {
+    winGlow(b, age, word);
     dim(b, WIN_DIM.winText * clamp01(t / 0.2));
-    // 剛按下的自摸鈕化成一圈綠光（從上方往左繞）
-    b.push({ type: 'arc', cx: 575, cy: 505, r: 70, start: -Math.PI / 2 - Math.PI * 1.5 * clamp01(t / 0.25), end: -Math.PI / 2, stroke: '#1f9e48', lineWidth: 30, alpha: 0.9 });
+    grabHand(b, age);
     return;
   }
   if (w.stage === 'winText') {
+    winGlow(b, age, word);
     dim(b, WIN_DIM.winText);
-    if (t < 0.5) {
-      const a = 0.85 * (1 - t / 0.5);
-      b.push({ type: 'circle', cx: 573, cy: 505, r: 80, fill: '#1f9e48', alpha: a });
-      b.text(553, 482, word[0], { size: 48, weight: 900, align: 'center', family: 'tile', color: '#e8c25a', alpha: a });
-      b.text(596, 528, word[1] ?? '', { size: 48, weight: 900, align: 'center', family: 'tile', color: '#e8c25a', alpha: a * 0.6 });
-    }
-    // 胡的那張牌被拿起來（剛拿起時發白光）
-    if (result.tile != null) {
+    // 胡的那張牌放到桌上（剛放下時發白光）
+    if (result.tile != null && age >= GRAB_PLACE) {
       const glow = t < 0.45;
       b.tile({ x: 541, y: glow ? 535 : 541, w: 66, h: 93 }, result.tile, 'flat', { edge: 13, area: 'win', seat: winner, index: 0 });
       if (glow) b.push({ type: 'roundRect', x: 541, y: 535, w: 66, h: 93, r: 7, fill: 'rgba(255,255,255,0.7)', shadow: { color: 'rgba(210,240,255,0.95)', blur: 26, x: 0, y: 0 } });
     }
-    if (t >= 0.1) cartoonHand(b, { x: 790, y: 705, angle: -0.45, scale: 1.4 });
+    grabHand(b, age);
     const gt = (/** @type {number} */ index) => ({ type: 'winText', label: word, area: 'win', seat: winner, index });
     if (t < 0.4) {
       greenWord(b, 753, 322, word[0], 140, gt(0));

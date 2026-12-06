@@ -257,6 +257,15 @@ export class CanvasView {
     return this.renderOffscreen(scale).toDataURL('image/png');
   }
 
+  /**
+   * 目前畫面以邏輯尺寸重畫後的像素（不含參考圖與飛牌；比對工具用）。
+   * @returns {ImageData|null}
+   */
+  captureImageData() {
+    const c = this.renderOffscreen(1);
+    return c.getContext('2d')?.getImageData(0, 0, c.width, c.height) ?? null;
+  }
+
   /** @param {number} scale */
   renderOffscreen(scale) {
     const c = this.doc.createElement('canvas');

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { HandEngine } from '../../src/core/engine.js';
 import { Match } from '../../src/core/match.js';
 import { createRules } from '../../src/core/rules.js';
-import { ScriptCursor, scriptMatchOptions, scriptSteps, cancelTimes } from '../../src/core/script.js';
+import { ScriptCursor, scriptMatchOptions, scriptSteps, cancelTimes, snapToFrame, stepAction } from '../../src/core/script.js';
 import { VIDEO_HAND1 } from '../../src/core/scripts/video-hand1.js';
 import { TILE_COUNT, kindOf, labelOf, parseKinds } from '../../src/core/tiles.js';
 
@@ -55,8 +55,27 @@ test('劇本的牌牆剛好用掉 144 張，沒有靠亂數補位', () => {
 test('劇本時間軸格式正確、時間不倒退；取消只出現在你身上', () => {
   const steps = scriptSteps(VIDEO_HAND1);
   assert.ok(steps.length > 50);
-  assert.deepEqual(cancelTimes(VIDEO_HAND1, 0), [60.1, 69.7, 81.4]);
-  assert.deepEqual(cancelTimes(VIDEO_HAND1, 1), []);
+  // 影片第一局沒有按取消：要不要聽的提示列在你打牌時自己往右滑走
+  assert.deepEqual(cancelTimes(VIDEO_HAND1, 0), []);
+  const withCancel = { ...VIDEO_HAND1, steps: [...VIDEO_HAND1.steps.slice(0, 28), [59.9, 0, 'cancel'], ...VIDEO_HAND1.steps.slice(28)] };
+  assert.equal(withCancel.steps[27][0], 58.62, '插在你摸牌之後');
+  assert.deepEqual(cancelTimes(withCancel, 0), [snapToFrame(VIDEO_HAND1, 59.9)]);
+  // 時間軸對齊影片的格子：第 k 格 = k / 59.711 秒（取最近的一格）
+  assert.equal(VIDEO_HAND1.fps, 59.711);
+  assert.equal(steps[0].t, 1342 / 59.711, '22.469 → 第 1342 格（放大圈出現的那一格）');
+  assert.equal(snapToFrame({}, 22.469), 22.469, '沒有 fps 就不動');
+  assert.ok(steps.every((s) => Math.abs(s.t * 59.711 - Math.round(s.t * 59.711)) < 1e-6));
+  assert.deepEqual(cancelTimes(withCancel, 1), []);
+  // 出牌動畫：拖牌的時間要在打出之前
+  const motions = steps.filter((s) => s.motion);
+  assert.ok(motions.length >= 25, '每張捨牌都有放大圈出現的位置');
+  assert.ok(motions.every((s) => !s.motion?.pick || s.motion.pick < s.t));
+  const late = { ...VIDEO_HAND1, steps: VIDEO_HAND1.steps.map((s) => (s[0] === 29.169 ? [29.169, 0, 'discard', 'C', { pick: 29.2, from: [899, 397] }] : s)) };
+  assert.throws(() => scriptSteps(late), /拖牌時間要在打出之前/);
+  // 放大圈飛回牌河的時間要在打出之後
+  assert.ok(motions.every((s) => s.motion?.out === undefined || s.motion.out > s.t));
+  const early = { ...VIDEO_HAND1, steps: VIDEO_HAND1.steps.map((s) => (s[0] === 25.952 ? [25.952, 3, 'discard', 'W', { from: [157, 429], out: 25.9 }] : s)) };
+  assert.throws(() => scriptSteps(early), /放大圈飛回的時間要在打出之後/);
 });
 
 test('影片第一局：每次摸到的牌都跟抄錄的一樣', () => {
@@ -115,10 +134,23 @@ test('影片第一局：四家最後的手牌、副露、花牌、牌河、聽�
 });
 
 test('劇本與牌局對不上時立刻報錯（不會默默改打別張）', () => {
-  const broken = { ...VIDEO_HAND1, steps: VIDEO_HAND1.steps.map((s) => (s[0] === 29.3 ? [29.3, 0, 'discard', 'E'] : s)) };
+  const broken = { ...VIDEO_HAND1, steps: VIDEO_HAND1.steps.map((s) => (s[0] === 29.169 ? [29.169, 0, 'discard', 'E'] : s)) };
   assert.throws(() => runScript(broken), /不合法/);
-  const skipped = { ...VIDEO_HAND1, steps: VIDEO_HAND1.steps.filter((s) => s[0] !== 44.8) };
+  const skipped = { ...VIDEO_HAND1, steps: VIDEO_HAND1.steps.filter((s) => s[0] !== 44.78) };
   assert.throws(() => runScript(skipped), /劇本第 \d+ 步/);
+});
+
+test('同種牌有好幾張時，copy 指定打由左數第幾張（影片 81.402 拖的是兩張六條的右邊那張）', () => {
+  const steps = scriptSteps(VIDEO_HAND1);
+  const step = steps.find((s) => s.t > 81.39 && s.t < 81.41 && s.verb === 'discard');
+  assert.equal(step?.motion?.copy, 1);
+  const req = /** @type {any} */ ({ options: [{ type: 'discard', tile: 80 }, { type: 'discard', tile: 81 }, { type: 'discard', tile: 100 }] });
+  const six = /** @type {any} */ ({ ...step, arg: '6s' });
+  // 6 條是 kind 23（編號 92–95）；這裡用兩張 6 條、一張別的
+  req.options = [{ type: 'discard', tile: 92 }, { type: 'discard', tile: 94 }, { type: 'discard', tile: 100 }];
+  assert.equal(stepAction(six, req).tile, 94);
+  assert.equal(stepAction({ ...six, motion: {} }, req).tile, 92, '沒寫就打最左邊那張');
+  assert.throws(() => stepAction({ ...six, motion: { copy: 2 } }, req), /不合法/);
 });
 
 test('固定門風、指定骰子、打牌後先等摸牌', () => {

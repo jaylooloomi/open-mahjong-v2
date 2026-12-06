@@ -6,7 +6,7 @@
  *   - 你摸牌後的「叮」（668 Hz 純音）：26.82、35.50、58.96、68.58、79.12、96.96 秒響起
  *   - 提示列的鈴聲（4436 + 2358 Hz 同時響）：43.83、45.11、58.95、95.45、96.95 秒
  *   （起音用 1024／512 點的窄頻追蹤量，偵測偏差拿我們自己的混音校正過）
- *   - 每張捨牌之後的報牌人聲：出牌後中位數 0.61 秒開口
+ *   - 每張捨牌（倒數消失那一刻）之後：0.435 秒牌落進牌河喀一聲、0.68 秒報牌開口（25 次出牌的平均包絡）
  *   - 自摸：98.05 秒一道刷聲、98.2 秒喊「自摸」、98.48 秒重擊；過場：100.45–104.6 秒一整片連續的歡呼噪音
  *   - 推倒整排（99.6）、全開看牌（105.3）沒有明顯的音效
  */
@@ -18,6 +18,7 @@ import { SAMPLE_RATE } from '../../src/audio/dsp.js';
 import { TSUMO_HIT, renderSound } from '../../src/audio/sfx.js';
 import { AudioEngine, MUSIC_LEVEL } from '../../src/audio/engine.js';
 import { fullSecondsOf } from '../../src/audio/music.js';
+import { scriptSteps, snapToFrame } from '../../src/core/script.js';
 import { VIDEO_HAND1 } from '../../src/core/scripts/video-hand1.js';
 import { kindFromLabel } from '../../src/core/tiles.js';
 import { ReplayModel } from '../../src/runtime/replay.js';
@@ -31,6 +32,10 @@ const timesOf = (sound) => cues.filter((c) => c.sound === sound).map((c) => Math
 /** @param {string} voice */
 const voiceTimes = (voice) => cues.filter((c) => c.voice === voice).map((c) => Math.round(c.at * 1000) / 1000);
 const tileId = (/** @type {string} */ label) => kindFromLabel(label) * 4;
+/** 劇本的秒數對齊到影片的格子（第 k 格 = k / 59.711 秒） @param {number} t */
+const frame = (t) => snapToFrame(VIDEO_HAND1, t);
+/** @param {number} t */
+const r3 = (t) => Math.round(t * 1000) / 1000;
 
 test('時間表依時間排序、都落在重播範圍內', () => {
   assert.ok(cues.length > 90);
@@ -48,14 +53,23 @@ test('開場：骰子落盤、四張風牌擺上再飛走、牌牆長出、四�
   assert.deepEqual(timesOf('sort'), [20.3]);
 });
 
-test('每張捨牌：落桌那一刻喀一聲，0.45 秒後報牌（語音合成再晚約 0.15 秒出聲，對上影片的 0.61 秒）', () => {
-  const steps = /** @type {Array<[number, number, string, string?]>} */ (VIDEO_HAND1.steps).filter((s) => s[2].startsWith('discard'));
-  assert.deepEqual(timesOf('discard'), steps.map((s) => s[0]));
-  assert.equal(voiceTimes('發財')[0], 23.05);
-  assert.deepEqual(voiceTimes('紅中'), [29.75]);
-  assert.deepEqual(voiceTimes('白板'), [43.95]);
-  assert.equal(voiceTimes('四條')[0], 46.55);
-  assert.ok(Math.abs(AUDIO_TIMING.voiceDelay + 0.15 - 0.61) < 0.05);
+test('每張捨牌：放大圈飛回牌河落下時喀一聲（倒數消失後 0.435 秒，劇本寫了 out 的是 out 後 0.1 秒），再 0.1 秒報牌（語音合成再晚約 0.15 秒出聲，對上影片的 0.68 秒）', () => {
+  const steps = scriptSteps(VIDEO_HAND1).filter((s) => s.verb.startsWith('discard'));
+  const landing = (/** @type {typeof steps[number]} */ s) => (s.motion?.out !== undefined ? s.motion.out + 0.1 : s.t + 0.435);
+  assert.deepEqual(timesOf('discard'), steps.map((s) => r3(landing(s))));
+  assert.equal(steps.filter((s) => s.motion?.out !== undefined).length, 6);
+  // 早起飛的那幾次都只早一兩格（影片 59.7 fps）
+  for (const s of steps) {
+    if (s.motion?.out === undefined) continue;
+    const early = s.t + 0.335 - s.motion.out;
+    assert.ok(early > 0.005 && early < 0.045, String(s.t));
+  }
+  assert.ok(Math.abs(AUDIO_TIMING.replayLanding - 0.435) < 1e-9);
+  assert.equal(voiceTimes('發財')[0], r3(frame(22.469) + 0.535));
+  assert.deepEqual(voiceTimes('紅中'), [r3(frame(29.169) + 0.535)]);
+  assert.deepEqual(voiceTimes('白板'), [r3(frame(43.469) + 0.535)]);
+  assert.equal(voiceTimes('四條')[0], r3(frame(45.851) + 0.535));
+  assert.ok(Math.abs(AUDIO_TIMING.replayLanding + AUDIO_TIMING.voiceDelay + 0.15 - 0.68) < 0.05);
 });
 
 test('你摸牌後的「叮」六次都對上影片量到的時間（±0.05 秒），別家摸牌不出聲', () => {
@@ -63,37 +77,41 @@ test('你摸牌後的「叮」六次都對上影片量到的時間（±0.05 秒�
   const dings = timesOf('ding');
   assert.equal(dings.length, 6, '你摸了 6 次牌');
   dings.forEach((d, i) => assert.ok(Math.abs(d - measured[i]) <= 0.05, `影片 ${measured[i]} 秒的叮，我們 ${d}`));
-  assert.deepEqual(timesOf('draw'), [26.5, 35.2, 58.6, 68.3, 78.8, 96.6]);
+  assert.deepEqual(timesOf('draw'), [26.5, 35.17, 58.62, 68.27, 78.8, 96.62].map((t) => r3(frame(t))));
 });
 
-test('提示列的鈴聲：可以碰、吃、胡與要不要聽時響，補聽補槓的小提示列不響（影片 68.3、78.8 沒有）', () => {
+test('提示列的鈴聲：可以碰、吃、胡與要不要聽時響，補聽補槓的小提示列不響（影片 68.3、78.8 沒有），打完牌滑走的提示列不響', () => {
   const alerts = timesOf('alert');
-  assert.deepEqual(alerts, [43.79, 45.12, 58.92, 95.49, 96.92]);
+  // 吃碰胡：提示列出現後 0.35 秒；你的回合（摸牌、碰完）：跟「叮」同時，0.32 秒
+  assert.deepEqual(alerts, [frame(43.469) + 0.35, frame(44.78) + 0.32, frame(58.62) + 0.32, frame(95.119) + 0.35, frame(96.62) + 0.32].map(r3));
   const measured = [43.83, 45.11, 58.95, 95.45, 96.95];
   alerts.forEach((a, i) => assert.ok(Math.abs(a - measured[i]) <= 0.05, `影片 ${measured[i]} 秒的鈴聲，我們 ${a}`));
   assert.ok(!alerts.some((a) => (a > 68.2 && a < 69) || (a > 78.7 && a < 79.5)));
 });
 
 test('吃碰槓聽：金字出現時一擊，0.2 秒後喊出來', () => {
-  assert.deepEqual(timesOf('kong'), [30.7]);
-  assert.deepEqual(voiceTimes('槓'), [30.9]);
-  assert.deepEqual(timesOf('callout'), [44.8, 61.7, 71.3]);
-  assert.deepEqual(voiceTimes('碰'), [45, 61.9]);
-  assert.deepEqual(voiceTimes('吃'), [71.5]);
-  assert.deepEqual(timesOf('ready'), [73.6]);
-  assert.deepEqual(voiceTimes('聽'), [73.8]);
-  assert.deepEqual(voiceTimes('五筒'), [74.4], '聽牌那張在喊完「聽」之後才報');
-  assert.deepEqual(voiceTimes('補花'), [91.6], '一次補兩張花只喊一聲');
+  assert.deepEqual(timesOf('kong'), [r3(frame(30.668))]);
+  assert.deepEqual(voiceTimes('槓'), [r3(frame(30.668) + 0.2)]);
+  assert.deepEqual(timesOf('callout'), [44.78, 61.69, 71.33].map((t) => r3(frame(t))));
+  assert.deepEqual(voiceTimes('碰'), [44.78, 61.69].map((t) => r3(frame(t) + 0.2)));
+  assert.deepEqual(voiceTimes('吃'), [r3(frame(71.33) + 0.2)]);
+  // 聽的大字跟打牌同時出現：鈴聲、喊「聽」跟著大字，報牌等牌落進牌河、喊完「聽」
+  assert.deepEqual(timesOf('ready'), [r3(frame(73.469))]);
+  assert.deepEqual(voiceTimes('聽'), [r3(frame(73.469) + 0.2)]);
+  assert.deepEqual(voiceTimes('五筒'), [r3(frame(73.469) + 0.885)], '聽牌那張在喊完「聽」之後才報');
+  assert.deepEqual(voiceTimes('補花'), [r3(frame(91.39) + 0.2)], '一次補兩張花只喊一聲');
 });
 
 test('自摸之後：按下、大字刷聲與定格重擊＋喊「自摸」、過場鞭炮與掌聲、結算錢幣（推牌與全開看牌影片沒有音效）', () => {
-  assert.deepEqual(timesOf('tap'), [97.7]);
-  assert.deepEqual(timesOf('tsumo'), [98]);
+  const win = frame(97.72);
+  assert.ok(Math.abs(win - 97.72) < 0.009);
+  assert.deepEqual(timesOf('tap'), [r3(win)]);
+  assert.deepEqual(timesOf('tsumo'), [r3(win + 0.28)]);
   assert.ok(Math.abs(timesOf('tsumo')[0] + TSUMO_HIT - 98.48) <= 0.05, '影片 98.48 秒重擊');
   assert.ok(Math.abs(voiceTimes('自摸')[0] + 0.15 - 98.2) <= 0.05, '影片 98.2 秒開口');
-  assert.deepEqual(timesOf('fanfare'), [100.45]);
+  assert.deepEqual(timesOf('fanfare'), [r3(win + 2.73)]);
   assert.ok(Math.abs(timesOf('fanfare')[0] + renderSound('fanfare').length / SAMPLE_RATE - 104.6) <= 0.15, '影片的歡呼到 104.6 秒');
-  assert.deepEqual(timesOf('coins'), [103.05]);
+  assert.deepEqual(timesOf('coins'), [r3(win + 5.33)]);
   assert.deepEqual(cues.filter((c) => c.at > 99 && c.at < 100.4), [], '推倒整排（99.6）沒有音效');
   assert.deepEqual(cues.filter((c) => c.at > 104), [], '全開看牌（105.3）沒有音效');
 });
@@ -118,7 +136,7 @@ test('報牌的說法與聲像', () => {
 
 test('一般牌局的事件：喀聲等飛牌落桌，你摸牌才叮，開局不逐張喊補花，放槍喊「胡」', () => {
   const discard = eventCues([{ seq: 1, type: 'discard', seat: 2, tile: tileId('3p'), data: { ready: false } }], { viewer: 0, landing: 0.15 });
-  assert.deepEqual(discard.map((c) => [c.at, c.sound ?? c.voice]), [[0.15, 'discard'], [0.6, '三筒']]);
+  assert.deepEqual(discard.map((c) => [c.at, c.sound ?? c.voice]), [[0.15, 'discard'], [0.25, '三筒']]);
   assert.deepEqual(eventCues([{ seq: 1, type: 'draw', seat: 1, tile: 4 }], { viewer: 0 }), []);
   assert.deepEqual(eventCues([{ seq: 1, type: 'draw', seat: 0, tile: 4 }], { viewer: 0 }).map((c) => c.sound), ['draw', 'ding']);
   const opening = eventCues([
@@ -198,18 +216,18 @@ test('重播同步：照影片秒數放聲音（每個只放一次），配樂�
   assert.deepEqual(out.calls, [['silence'], ['startMusic', 60.0 - plan.start, form]], '往後跳：不補放 23–60 秒的聲音，配樂換到新位置（段落照位置）');
 
   out.calls.length = 0;
-  sound.update({ time: 60.1, playing: false, rate: 1 });
+  sound.update({ time: 60.4, playing: false, rate: 1 });
   assert.deepEqual(out.calls, [['silence'], ['stopMusic']]);
 
   out.calls.length = 0;
-  sound.update({ time: 60.1, playing: true, rate: 2 });
-  sound.update({ time: 60.25, playing: true, rate: 2 });
+  sound.update({ time: 60.4, playing: true, rate: 2 });
+  sound.update({ time: 60.55, playing: true, rate: 2 });
   const fast = out.calls.filter((c) => c[0] === 'play');
-  assert.deepEqual(fast.map((c) => c[1]), ['discard'], '2 倍速照樣放音效（60.2 出牌）');
-  assert.ok(Math.abs(/** @type {any} */ (fast[0][2]).delay - (60.2 - 60.1) / 2) < 1e-9, '延遲照倍速換算成牆鐘秒數');
+  assert.deepEqual(fast.map((c) => c[1]), ['discard'], '2 倍速照樣放音效（60.49 南風落進牌河）');
+  assert.ok(Math.abs(/** @type {any} */ (fast[0][2]).delay - (frame(60.06) + 0.435 - 60.4) / 2) < 1e-9, '延遲照倍速換算成牆鐘秒數');
   assert.ok(!out.calls.some((c) => c[0] === 'startMusic'), '2 倍速不放配樂');
-  sound.update({ time: 60.3, playing: true, rate: 1 });
-  assert.deepEqual(out.calls.at(-1), ['startMusic', 60.3 - plan.start, form], '回到 1 倍速配樂接上');
+  sound.update({ time: 60.6, playing: true, rate: 1 });
+  assert.deepEqual(out.calls.at(-1), ['startMusic', 60.6 - plan.start, form], '回到 1 倍速配樂接上');
   sound.dispose();
   assert.deepEqual(out.calls.slice(-2), [['stopMusic'], ['silence']]);
 });

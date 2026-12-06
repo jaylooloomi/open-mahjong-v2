@@ -40,6 +40,22 @@ const DOTS = Object.freeze({
   9: [[0.202, 'G'], [0.5, 'R'], [0.798, 'K']].flatMap(([v, k]) => [0.161, 0.5, 0.839].map((u) => /** @type {[number, number, 'K'|'R'|'G', number]} */ ([u, /** @type {number} */ (v), /** @type {'K'|'R'|'G'} */ (k), 0.169]))),
 });
 
+/**
+ * 放大圈裡的筒子：放大圈的牌不是手牌等比例放大，量自參考影片放大圈裡的三筒、五筒、九筒（80×104 的牌面）。
+ * 每一顆都比手牌的稍微扁一點（高是寬的 0.95，一筒的大圓也是），整組的中心在 v 0.507。
+ * 沒在影片放大圈出現過的點數沿用手牌的排法。
+ * @type {Readonly<Record<number, ReadonlyArray<[number, number, 'K'|'R'|'G', number]>>>}
+ */
+const POP_DOTS = Object.freeze({
+  3: [[0.248, 0.2104, 'G', 0.196], [0.5, 0.507, 'R', 0.196], [0.752, 0.8036, 'K', 0.196]],
+  5: [[0.2486, 0.2063, 'K', 0.209], [0.7514, 0.2063, 'G', 0.209], [0.5, 0.507, 'R', 0.209], [0.2486, 0.8077, 'G', 0.209], [0.7514, 0.8077, 'K', 0.209]],
+  9: [[0.1903, 'G'], [0.507, 'R'], [0.8237, 'K']].flatMap(([v, k]) => [0.1532, 0.5, 0.8468].map((u) => /** @type {[number, number, 'K'|'R'|'G', number]} */ ([u, /** @type {number} */ (v), /** @type {'K'|'R'|'G'} */ (k), 0.1576]))),
+});
+/** 放大圈裡筒子的高寬比 */
+const POP_DOT_SQUASH = 0.95;
+/** 平放的牌（牌河、副露）上一筒的大圓：影片是扁的橢圓（上家牌河 33.0 起：寬 28、高 22），手牌上才是正圓 */
+const FLAT_BIG_DOT_SQUASH = 0.79;
+
 /** @typedef {[number, number, number, number, 'K'|'R'|'G']} StickSpec 一串竹節 [u0, v0, u1, v1, 顏色]，兩端是整串的外緣 */
 const COLS3 = [0.21, 0.5, 0.79];
 /** 上下兩排竹節的範圍（影片的竹節稍微超出圖案框） */
@@ -49,14 +65,19 @@ const BOTTOM = [0.54, 1.035];
 const row3 = ([v0, v1], colors, cols = COLS3) => cols.map((u, i) => /** @type {StickSpec} */ ([u, v0, u, v1, colors[i]]));
 /** @param {number} u @param {number[]} span @param {'K'|'R'|'G'} k @returns {StickSpec} */
 const stick = (u, [v0, v1], k) => [u, v0, u, v1, k];
+/** 竹節的粗細（S 的倍數），沒寫的 0.19 @type {Readonly<Record<number, number>>} */
+const STICK_WIDTH = Object.freeze({ 7: 0.14, 8: 0.165 });
 /** 條子的竹節位置與配色（量自參考影片：四條、五條、六條） @type {Readonly<Record<number, ReadonlyArray<StickSpec>>>} */
 const STICKS = Object.freeze({
   2: [stick(0.5, TOP, 'G'), stick(0.5, BOTTOM, 'K')],
   3: [stick(0.5, TOP, 'K'), stick(0.27, BOTTOM, 'G'), stick(0.73, BOTTOM, 'G')],
   4: [stick(0.24, TOP, 'K'), stick(0.76, TOP, 'G'), stick(0.24, BOTTOM, 'G'), stick(0.76, BOTTOM, 'K')],
-  5: [stick(0.205, TOP, 'K'), stick(0.795, TOP, 'G'), stick(0.5, [0.26, 0.76], 'R'), stick(0.205, BOTTOM, 'G'), stick(0.795, BOTTOM, 'K')],
+  // 五條量自放大圈（52.35、63.0 右家，79×104）：每根長 42、四角上 y 6–47、下 56–97，中間紅的 31–72
+  5: [stick(0.205, [0, 0.456], 'K'), stick(0.795, [0, 0.456], 'G'), stick(0.5, [0.278, 0.733], 'R'), stick(0.205, [0.556, 1.011], 'G'), stick(0.795, [0.556, 1.011], 'K')],
   6: [...row3(TOP, ['K', 'K', 'K']), ...row3(BOTTOM, ['G', 'G', 'G'])],
-  7: [stick(0.5, [-0.02, 0.31], 'R'), ...row3([0.35, 0.68], ['G', 'K', 'G']), ...row3([0.71, 1.035], ['G', 'K', 'G'])],
+  // 七條量自放大圈（55.0、58.3，80×104）：竹節細、每根三環；中間一行紅一根、黑兩根上下接成一長條（y 5–37–99），
+  // 兩側各兩根綠的從紅色下端開始，列比六條分得開（中心 x 16.25、40、63.5）
+  7: [stick(0.5, [0.019, 0.347], 'R'), ...row3([0.347, 0.664], ['G', 'K', 'G'], [0.172, 0.5, 0.828]), ...row3([0.664, 0.981], ['G', 'K', 'G'], [0.172, 0.5, 0.828])],
   8: [
     [0.14, -0.01, 0.3, 0.44, 'G'], [0.33, 0.44, 0.47, 0.1, 'G'], [0.53, 0.1, 0.67, 0.44, 'G'], [0.7, 0.44, 0.86, -0.01, 'G'],
     [0.14, 1.025, 0.3, 0.57, 'K'], [0.33, 0.57, 0.47, 0.91, 'K'], [0.53, 0.91, 0.67, 0.57, 'K'], [0.7, 0.57, 0.86, 1.025, 'K'],
@@ -122,40 +143,53 @@ function rosette(c, /** @type {number} */ x, /** @type {number} */ y, /** @type 
 }
 
 /**
- * 一筒：綠色大圓、外圈一條細白環，十二片白色描邊的尖拱形花瓣從花心外圍往外開，紅色花心。
+ * 一筒的配色：近白的淡綠（細環、花瓣描邊；手牌、牌河上的影片看起來幾乎是白的，放大圈裡綠一點 popMint）、
+ * 花瓣之間靠內的淺綠、花心外的米白環。
+ */
+const BIG_DOT = Object.freeze({ mint: '#d6f6db', popMint: '#c4f2cb', inner: '#6aa274', cream: '#f5e6cc' });
+
+/**
+ * 一筒：深綠大圓，0.9R 一條淡綠細環；十二片花瓣的中軸在 ±15°、±45°…（正上方是兩片之間），
+ * 每片是粗描邊的箭形：兩邊沿半徑從花心外圍直到 0.66R（跨 ±13°），再直線收成 0.82R 的尖端，
+ * 中間一條深綠細縫（±3.5°、到 0.69R）；花瓣之間靠內（0.66R 內）是淺綠、靠外是深綠的三角；
+ * 米白環到 0.43R，紅色花心 0.36R。量自影片放大圈與手牌：沿半徑、以花瓣中軸對齊的平均亮度與白色比例。
  * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} c
  */
-function bigDot(c, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ R) {
+function bigDot(c, /** @type {number} */ cx, /** @type {number} */ cy, /** @type {number} */ R, mint = BIG_DOT.mint) {
   disk(c, cx, cy, R, INK.green);
-  c.strokeStyle = PAPER;
-  c.lineWidth = Math.max(0.5, R * 0.045);
+  disk(c, cx, cy, R * 0.66, BIG_DOT.inner);
+  c.strokeStyle = mint;
+  c.lineWidth = Math.max(0.5, R * 0.065);
   c.beginPath();
-  c.arc(cx, cy, R * 0.885, 0, Math.PI * 2);
+  c.arc(cx, cy, R * 0.9, 0, Math.PI * 2);
   c.stroke();
   const n = 12;
-  const ri = R * 0.44;
-  const rc = R * 0.74;
-  const ro = R * 0.82;
-  const half = Math.PI / n;
+  const step = (Math.PI * 2) / n;
+  const deg = Math.PI / 180;
   /** @param {number} r @param {number} a @returns {[number, number]} */
   const at = (r, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
-  c.lineWidth = Math.max(0.5, R * 0.065);
-  c.lineJoin = 'round';
-  for (let k = 0; k < n; k++) {
-    const a = (k / n) * Math.PI * 2 - Math.PI / 2;
-    const p0 = at(ri, a - half);
-    const c0 = at(rc, a - half * 0.92);
-    const tip = at(ro, a);
-    const c1 = at(rc, a + half * 0.92);
-    const p1 = at(ri, a + half);
+  /**
+   * 一片箭形花瓣：兩邊沿半徑從 r0 直直到 rm（跨 ±w），再直線收成尖端 r1
+   * @param {number} a @param {number} r0 @param {number} rm @param {number} r1 @param {number} w
+   */
+  const leaf = (a, r0, rm, r1, w) => {
+    const pts = [at(r0, a - w), at(rm, a - w), at(r1, a), at(rm, a + w), at(r0, a + w)];
     c.beginPath();
-    c.moveTo(p0[0], p0[1]);
-    c.quadraticCurveTo(c0[0], c0[1], tip[0], tip[1]);
-    c.quadraticCurveTo(c1[0], c1[1], p1[0], p1[1]);
-    c.stroke();
+    c.moveTo(pts[0][0], pts[0][1]);
+    for (const p of pts.slice(1)) c.lineTo(p[0], p[1]);
+    c.closePath();
+    c.fill();
+  };
+  for (let k = 0; k < n; k++) {
+    const a = k * step - Math.PI / 2 + step / 2;
+    c.fillStyle = mint;
+    leaf(a, R * 0.43, R * 0.66, R * 0.82, 13 * deg);
+    c.fillStyle = INK.green;
+    leaf(a, R * 0.43, R * 0.62, R * 0.69, 3.5 * deg);
   }
-  disk(c, cx, cy, R * 0.445, PAPER);
-  rosette(c, cx, cy, R * 0.38, INK.red);
+  disk(c, cx, cy, R * 0.455, INK.green);
+  disk(c, cx, cy, R * 0.43, BIG_DOT.cream);
+  rosette(c, cx, cy, R * 0.36, INK.red);
 }
 
 /**
@@ -165,7 +199,8 @@ function bigDot(c, /** @type {number} */ cx, /** @type {number} */ cy, /** @type
  */
 function chain(c, /** @type {number} */ x0, /** @type {number} */ y0, /** @type {number} */ x1, /** @type {number} */ y1, /** @type {number} */ sw, /** @type {string} */ color) {
   const len = Math.hypot(x1 - x0, y1 - y0);
-  const lw = Math.max(0.6, sw * 0.3);
+  // 圈線：影片五條放大圈的紅圈線約 3.8 px（圈外徑 14.5）
+  const lw = Math.max(0.6, sw * 0.26);
   const r = Math.max(0.4, sw / 2 - lw / 2);
   const n = Math.max(2, Math.round(len / (sw * 1.08)));
   const ux = len > 0 ? (x1 - x0) / len : 0;
@@ -247,23 +282,34 @@ const HONOR_BOX = Object.freeze({
 });
 
 /**
+ * 萬子的排法：[中心 u, 中心 v, 寬, 高]（相對於圖案框）。數目字照「六」的字框縮放，一到九大小一致；萬是紅字。
+ * tile：手牌、牌河（影片的萬子整組比牌面中線偏右約 2 px）；
+ * pop：出牌放大圈（量自影片放大圈裡的二、三、一、五萬：數目字 y 10–47、萬 21–60 × 53–97，整組置中）。
+ */
+const MAN_LAYOUT = Object.freeze({
+  tile: Object.freeze({ num: [0.52, 0.222, 0.56, 0.41], man: [0.545, 0.755, 0.53, 0.53] }),
+  pop: Object.freeze({ num: [0.54, 0.245, 0.56, 0.44], man: [0.535, 0.764, 0.606, 0.497] }),
+});
+
+/**
  * 在 (0,0,w,h) 的圖案框內畫出牌種圖案（圖案框是牌面扣掉上緣斜面與四周留白的範圍）。
  * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} c
  * @param {number} kind
  * @param {number} w
  * @param {number} h
+ * @param {'tile'|'pop'|'flat'} [layout]  pop：出牌放大圈裡的牌面（萬子排法不同）；flat：平放的牌（一筒的大圓壓扁）
  */
-export function paintFace(c, kind, w, h) {
+export function paintFace(c, kind, w, h, layout = 'tile') {
   c.save();
   c.textAlign = 'center';
   c.textBaseline = 'middle';
   if (kind < 9) {
-    // 數目字照「六」的字框（影片：寬 0.56、高 0.41）縮放，一到九大小一致；萬是紅字（寬 0.53、高 0.53）。
-    // 外框、墨量與重心量自影片；影片的萬子整組比牌面中線偏右約 2 px
-    brush(c, NUMERALS[kind], w * 0.52, h * 0.222, w * 0.56, h * 0.41, INK.black, 1.2, { fit: '六' });
-    brush(c, '萬', w * 0.545, h * 0.755, w * 0.53, h * 0.53, INK.red, 2);
+    // 外框、墨量與重心量自影片
+    const M = MAN_LAYOUT[layout === 'pop' ? 'pop' : 'tile'];
+    brush(c, NUMERALS[kind], w * M.num[0], h * M.num[1], w * M.num[2], h * M.num[3], INK.black, 1.2, { fit: '六' });
+    brush(c, '萬', w * M.man[0], h * M.man[1], w * M.man[2], h * M.man[3], INK.red, 2);
   } else if (kind < 18) {
-    paintDots(c, kind - 8, w, h);
+    paintDots(c, kind - 8, w, h, layout);
   } else if (kind < 27) {
     paintBamboo(c, kind - 17, w, h);
   } else if (kind < 33) {
@@ -326,13 +372,25 @@ function whiteDragon(c, /** @type {number} */ w, /** @type {number} */ h) {
 const baseSize = (w, h) => Math.sqrt(w * h * 0.8);
 
 /** @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} c */
-function paintDots(c, /** @type {number} */ rank, /** @type {number} */ w, /** @type {number} */ h) {
+function paintDots(c, /** @type {number} */ rank, /** @type {number} */ w, /** @type {number} */ h, /** @type {'tile'|'pop'|'flat'} */ layout = 'tile') {
   const S = baseSize(w, h);
+  const squash = layout === 'pop' ? POP_DOT_SQUASH : layout === 'flat' && rank === 1 ? FLAT_BIG_DOT_SQUASH : 1;
+  /** 以 (x, y) 為中心把高度壓扁後再畫 @param {number} x @param {number} y @param {() => void} draw */
+  const squashed = (x, y, draw) => {
+    if (squash === 1) return draw();
+    c.save();
+    c.translate(x, y);
+    c.scale(1, squash);
+    c.translate(-x, -y);
+    draw();
+    c.restore();
+  };
   if (rank === 1) {
-    bigDot(c, w / 2, h / 2, S * 0.49);
+    squashed(w / 2, h / 2, () => bigDot(c, w / 2, h / 2, S * 0.49, layout === 'pop' ? BIG_DOT.popMint : BIG_DOT.mint));
     return;
   }
-  for (const [u, v, k, r] of DOTS[rank]) rosette(c, w * u, h * v, S * r, COLORS[k]);
+  const layoutDots = (layout === 'pop' && POP_DOTS[rank]) || DOTS[rank];
+  for (const [u, v, k, r] of layoutDots) squashed(w * u, h * v, () => rosette(c, w * u, h * v, S * r, COLORS[k]));
 }
 
 /** @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} c */
@@ -342,13 +400,15 @@ function paintBamboo(c, /** @type {number} */ rank, /** @type {number} */ w, /**
     bird(c, w, h, S);
     return;
   }
-  const sw = S * (rank === 8 ? 0.165 : 0.19);
+  // 竹節粗細：七條最細（影片 80×104 放大圈裡 10.5 px）、八條次之，其他 0.19
+  const sw = S * (STICK_WIDTH[rank] ?? 0.19);
   for (const [u0, v0, u1, v1, k] of STICKS[rank]) chain(c, w * u0, h * v0, w * u1, h * v1, sw, COLORS[k]);
 }
 
 /**
- * 一條：紅色的鳥停在綠色枝條上。頭在右上（有冠羽與眉），身體往左下收成尖尾，翅膀有羽紋；
- * 枝條從左下繞一個圈往右上彎、尾端捲起，身體下方垂著綠色尾羽。構圖比例量自參考影片，線條自己畫。
+ * 一條：紅色的鳥停在綠色枝條上。頭上兩根角羽張成 V 字、身體圓胖、翅膀三道羽紋、尾巴往左下尖出；
+ * 枝條從右上捲起的枝頭往左下彎到左邊的小圈，身體下方幾根短尾羽、一根長的往右下垂。
+ * 構圖比例量自參考影片放大圈裡的一條（37.0 秒，80×104），線條自己畫。
  * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} c
  * @param {number} w @param {number} h @param {number} S
  */
@@ -377,26 +437,29 @@ function bird(c, w, h, S) {
   };
   const R = INK.red;
   const G = INK.green;
-  // 綠色枝條與尾羽
-  arc(0.1, 0.75, 0.055, Math.PI * 0.2, Math.PI * 1.9, G, lw);
-  curve([0.15, 0.79, 0.36, 0.86, 0.6, 0.66, 0.9, 0.42], G, lw);
-  arc(0.93, 0.37, 0.045, Math.PI * 0.6, Math.PI * 2.1, G, lw);
-  for (const [u0, u1] of [[0.44, 0.4], [0.5, 0.47], [0.56, 0.54], [0.62, 0.62], [0.68, 0.69]]) {
-    curve([u0, 0.6, u0, 0.72, u1, 0.84, u1, 0.97], G, lw * 0.8);
+  // 綠色枝條：右上捲起的枝頭往左下彎到左邊的小圈；身體下方幾根短尾羽，其中一根長的往右下垂
+  arc(0.945, 0.375, 0.062, Math.PI * 0.55, Math.PI * 2.05, G, lw);
+  curve([0.99, 0.39, 0.92, 0.45, 0.72, 0.5, 0.52, 0.6], G, lw);
+  curve([0.52, 0.6, 0.4, 0.67, 0.26, 0.71, 0.12, 0.72], G, lw);
+  arc(0.085, 0.74, 0.075, Math.PI * 0.15, Math.PI * 1.85, G, lw);
+  curve([0.13, 0.78, 0.22, 0.8, 0.33, 0.77, 0.42, 0.72], G, lw);
+  for (const [u0, u1] of [[0.32, 0.31], [0.38, 0.38], [0.45, 0.45], [0.52, 0.53], [0.59, 0.6]]) {
+    curve([u0, 0.6, u0, 0.64, u1, 0.68, u1, 0.72], G, lw * 0.85);
   }
-  // 紅色的鳥
-  arc(0.62, 0.21, 0.085, 0, Math.PI * 2, R, lw);
-  disk(c, X(0.6), Y(0.225), S * 0.026, R);
-  curve([0.66, 0.14, 0.69, 0.1, 0.72, 0.06, 0.74, 0.03], R, lw * 0.9);
-  curve([0.38, 0.1, 0.41, 0.12, 0.44, 0.15, 0.47, 0.19], R, lw * 0.9);
-  curve([0.55, 0.27, 0.44, 0.31, 0.37, 0.4, 0.38, 0.49], R, lw);
-  curve([0.38, 0.49, 0.36, 0.56, 0.3, 0.6, 0.2, 0.64], R, lw);
-  curve([0.69, 0.26, 0.77, 0.34, 0.74, 0.48, 0.62, 0.55], R, lw);
-  curve([0.62, 0.55, 0.5, 0.6, 0.36, 0.62, 0.2, 0.64], R, lw);
-  for (let i = 0; i < 4; i++) {
-    const u = 0.47 + i * 0.065;
-    curve([u, 0.34, u + 0.015, 0.39, u + 0.02, 0.44, u + 0.01, 0.5], R, lw * 0.8);
-  }
+  curve([0.42, 0.71, 0.44, 0.8, 0.5, 0.88, 0.59, 0.93], G, lw);
+  // 紅色的鳥：頭上兩根角羽張成 V 字、右邊一道弧當頭、一點眼睛；
+  // 身體一道橫線當背、左邊往下收、右邊往左下包回來，翅膀三道短羽紋，尾巴往左下尖出去
+  curve([0.29, 0.125, 0.34, 0.14, 0.4, 0.17, 0.445, 0.2], R, lw * 0.9);
+  curve([0.665, 0.07, 0.635, 0.11, 0.6, 0.15, 0.555, 0.19], R, lw * 0.9);
+  curve([0.56, 0.2, 0.64, 0.205, 0.7, 0.26, 0.67, 0.315], R, lw);
+  disk(c, X(0.51), Y(0.265), S * 0.028, R);
+  curve([0.33, 0.3, 0.43, 0.32, 0.53, 0.31, 0.63, 0.32], R, lw);
+  curve([0.31, 0.31, 0.22, 0.37, 0.21, 0.46, 0.29, 0.5], R, lw);
+  curve([0.29, 0.5, 0.35, 0.53, 0.41, 0.54, 0.47, 0.52], R, lw);
+  curve([0.69, 0.31, 0.73, 0.41, 0.68, 0.51, 0.55, 0.56], R, lw);
+  curve([0.55, 0.56, 0.47, 0.6, 0.39, 0.58, 0.32, 0.57], R, lw);
+  curve([0.33, 0.555, 0.27, 0.58, 0.22, 0.615, 0.16, 0.65], R, lw);
+  for (const u of [0.4, 0.47, 0.55]) curve([u, 0.36, u + 0.01, 0.39, u + 0.012, 0.43, u + 0.004, 0.465], R, lw * 0.8);
 }
 
 function defaultCreateCanvas(/** @type {number} */ w, /** @type {number} */ h) {
@@ -409,6 +472,17 @@ function defaultCreateCanvas(/** @type {number} */ w, /** @type {number} */ h) {
   }
   return null;
 }
+
+/**
+ * 放大圈牌面上的圖案框（相對於牌面：左、上、寬、高）。量自參考影片放大圈裡的 19 張牌（80×104）：
+ * 筒、條、字、花幾乎用滿牌面（寬 90%、高 94%，九筒三排從 10 到 93）；萬子比較寬鬆而且整組置中
+ * （手牌那種偏右 2 px 在放大圈裡沒有，萬的重心 x 40）；白板的框比較扁（11–95）。
+ */
+const POP_FACE_BOX = Object.freeze({
+  man: Object.freeze([0.04, 0.06, 0.86, 0.88]),
+  white: Object.freeze([0.04, 0.07, 0.92, 0.86]),
+  other: Object.freeze([0.05, 0.03, 0.9, 0.94]),
+});
 
 export class TilePainter {
   /** @param {{createCanvas?: (w:number, h:number) => (HTMLCanvasElement|OffscreenCanvas|null)}} [options] */
@@ -429,7 +503,8 @@ export class TilePainter {
 
   /**
    * @param {CanvasRenderingContext2D} ctx
-   * @param {{x:number, y:number, w:number, h:number, kind:number|null, style:string, edge?:number, front?:number, dim?:boolean|'idle', outline?:string, rotation?:number}} item
+   * @param {{x:number, y:number, w:number, h:number, kind:number|null, style:string, edge?:number, front?:number, dim?:boolean|'idle', outline?:string, rotation?:number, faceTurn?:boolean}} item
+   *   faceTurn：平放牌的圖案倒過來（朝對面）
    */
   draw(ctx, item) {
     if (item.style === 'slat') {
@@ -454,7 +529,9 @@ export class TilePainter {
   drawUpright(ctx, item) {
     const { x, y, w, h } = item;
     const T = THEME.tile;
-    const r = Math.max(1.5, Math.min(w, h) * 0.12);
+    // 只有牌面的牌（放大圈）圓角小、沒有深色描邊（影片：80 寬的牌面圓角約 5 px）
+    const faceOnly = item.style === 'face';
+    const r = Math.max(1.5, Math.min(w, h) * (faceOnly ? 0.065 : 0.12));
     // canvas 的陰影參數不受座標轉換影響，要自己乘上像素倍率
     const ps = this.pixelScale;
     ctx.save();
@@ -474,24 +551,28 @@ export class TilePainter {
     switch (item.style) {
       case 'stand': this.standBody(ctx, item, edge); break;
       case 'back': this.backBody(ctx, item, edge); break;
+      case 'face': this.faceBody(ctx, item); break;
       default: this.flatBody(ctx, item, edge);
     }
     ctx.restore();
 
-    ctx.save();
-    roundRectPath(ctx, x + 0.5, y + 0.5, w - 1, h - 1, r);
-    if (item.outline === 'selected' || item.outline === 'win' || item.outline === 'latest') {
-      const color = item.outline === 'selected' ? T.selected : item.outline === 'win' ? T.win : T.latest;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 10 * ps;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = item.outline === 'latest' ? 2.2 : 3;
-    } else {
-      ctx.strokeStyle = T.outline;
-      ctx.lineWidth = 1;
+    const marked = item.outline === 'selected' || item.outline === 'win' || item.outline === 'latest';
+    if (marked || !faceOnly) {
+      ctx.save();
+      roundRectPath(ctx, x + 0.5, y + 0.5, w - 1, h - 1, r);
+      if (marked) {
+        const color = item.outline === 'selected' ? T.selected : item.outline === 'win' ? T.win : T.latest;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10 * ps;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = item.outline === 'latest' ? 2.2 : 3;
+      } else {
+        ctx.strokeStyle = T.outline;
+        ctx.lineWidth = 1;
+      }
+      ctx.stroke();
+      ctx.restore();
     }
-    ctx.stroke();
-    ctx.restore();
 
     if (item.dim) {
       ctx.save();
@@ -584,7 +665,34 @@ export class TilePainter {
     ctx.fillRect(x, y + h - edge - 1, w, 1);
     this.sideShade(ctx, x, y, w, h - edge);
     // 影片的平放牌（牌河、副露）圖案幾乎用滿白色牌面：從牌面頂端開始，寬 86%、高 92%
-    this.face(ctx, item.kind, x + w * 0.07, y + fh * 0.01, w * 0.86, fh * 0.92);
+    if (item.faceTurn) {
+      // 圖案朝向對面的人（例如對家的花）：只把牌面轉 180°，牌身的厚邊仍在靠你這一側
+      ctx.save();
+      ctx.translate(x + w / 2, y + fh / 2);
+      ctx.rotate(Math.PI);
+      ctx.translate(-(x + w / 2), -(y + fh / 2));
+      this.face(ctx, item.kind, x + w * 0.07, y + fh * 0.01, w * 0.86, fh * 0.92, 'flat');
+      ctx.restore();
+    } else {
+      this.face(ctx, item.kind, x + w * 0.07, y + fh * 0.01, w * 0.86, fh * 0.92, 'flat');
+    }
+  }
+
+  /**
+   * 只有牌面的牌（出牌放大圈裡那張）：白色牌面，沒有厚度，圖案置中（圖案框見 POP_FACE_BOX）。
+   */
+  faceBody(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {any} */ item) {
+    const { x, y, w, h } = item;
+    const T = THEME.tile;
+    const f = ctx.createLinearGradient(0, y, 0, y + h);
+    f.addColorStop(0, '#ffffff');
+    f.addColorStop(1, T.face);
+    ctx.fillStyle = f;
+    ctx.fillRect(x, y, w, h);
+    this.sideShade(ctx, x, y, w, h);
+    if (item.kind == null) return;
+    const [u, v, bw, bh] = item.kind < 9 ? POP_FACE_BOX.man : item.kind === 33 ? POP_FACE_BOX.white : POP_FACE_BOX.other;
+    this.face(ctx, item.kind, x + w * u, y + h * v, w * bw, h * bh, 'pop');
   }
 
   /** 對家立牌的牌背：遠側頂面是白色細邊。 */
@@ -674,8 +782,9 @@ export class TilePainter {
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} kind
    * @param {number} fx @param {number} fy @param {number} fw @param {number} fh
+   * @param {'tile'|'pop'|'flat'} [layout]
    */
-  face(ctx, kind, fx, fy, fw, fh) {
+  face(ctx, kind, fx, fy, fw, fh, layout = 'tile') {
     if (fw <= 0 || fh <= 0) return;
     const ps = this.pixelScale;
     // 點陣圖四周留白：竹節、筒子可以稍微畫出圖案框（影片就是這樣），超出牌身的部分由牌身的裁切擋掉
@@ -685,7 +794,7 @@ export class TilePainter {
     const bh = fh + 2 * py;
     const cw = Math.max(1, Math.round(bw * ps));
     const ch = Math.max(1, Math.round(bh * ps));
-    const key = `${kind}|${cw}|${ch}`;
+    const key = `${kind}|${cw}|${ch}|${layout}`;
     let bitmap = this.cache.get(key);
     if (!bitmap) {
       const canvas = this.createCanvas(cw, ch);
@@ -693,13 +802,13 @@ export class TilePainter {
       if (!canvas || !c) {
         ctx.save();
         ctx.translate(fx, fy);
-        paintFace(ctx, kind, fw, fh);
+        paintFace(ctx, kind, fw, fh, layout);
         ctx.restore();
         return;
       }
       c.scale(cw / bw, ch / bh);
       c.translate(px, py);
-      paintFace(c, kind, fw, fh);
+      paintFace(c, kind, fw, fh, layout);
       bitmap = canvas;
       if (this.cache.size > 900) this.cache.delete(/** @type {string} */ (this.cache.keys().next().value));
       this.cache.set(key, bitmap);

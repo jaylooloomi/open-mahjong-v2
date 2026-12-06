@@ -74,8 +74,8 @@ export const MELD = Object.freeze({
 });
 
 // ── 下方花牌 ────────────────────────────────────────────────────────
-/** 參考畫面第一張花（春）在 232..267 × 484..533。超過 span 張時壓縮間距，佔的寬度不變。 */
-export const FLOWER = Object.freeze({ x: 232, dx: 36, y: 484, w: 35, h: 49, edge: 7, span: 5 });
+/** 參考影片你的花在 232..267 × 481..533（牌面 481..525、牌邊 526..532）。超過 span 張時壓縮間距，佔的寬度不變。 */
+export const FLOWER = Object.freeze({ x: 232, dx: 36, y: 481, w: 35, h: 52, edge: 7, span: 5 });
 
 /**
  * 下方第 i 張花。
@@ -94,7 +94,8 @@ export function bottomFlowerRect(i, count = 1) {
  * 左右兩家（本沙盒設計）：沿著牌牆內側斜排，夾在牌牆與牌河之間。
  */
 export const OPPONENT_FLOWER = Object.freeze({
-  top: Object.freeze({ x: 742, dx: -21, y: 217, w: 20, h: 29 }),
+  // 影片兩張緊靠著：牌面 723..762（每張 19.5）、217..245
+  top: Object.freeze({ x: 742.5, dx: -19.5, y: 217, w: 19.5, h: 29 }),
   // 左右兩家：平躺、一張疊一張，在牌牆盡頭旁（參考影片上家 307..335 × 247..269）。
   // 下家影片沒出現過：右邊牌牆的上端比左邊高（到 y249），左右對稱會碰到，往桌心挪 22 px。
   left: Object.freeze({ x: 307, dx: 5, y: 251, dy: -4, w: 26, h: 19 }),
@@ -115,6 +116,32 @@ export function opponentFlowerRect(/** @type {number} */ position, /** @type {nu
 // ── 牌河 ────────────────────────────────────────────────────────────
 /** 四家牌河的牌（參考影片：35×51，牌底 10）。 */
 export const RIVER = Object.freeze({ tileW: 35, tileH: 51, edge: 8 });
+
+/**
+ * 牌河最新那張上方的指標（量自參考影片）：尖端在牌上緣上方 1.5 px、中心比牌中心偏右 1 px；
+ * 落進牌河後先停 0.2 秒，再 0.4 秒往下 14 px、0.4 秒回來，每 1 秒一次。
+ */
+export const RIVER_POINTER = Object.freeze({ w: 21, h: 24, dx: 1, lift: 1.5, rest: 0.2, down: 0.4, up: 0.4, depth: 14 });
+
+/**
+ * 指標落下多少 px：age = 落進牌河後幾秒（不知道就停在最上面）。
+ * @param {number|undefined} age
+ */
+export function pointerDrop(age) {
+  const P = RIVER_POINTER;
+  if (age === undefined || !(age >= 0)) return 0;
+  const period = P.rest + P.down + P.up;
+  const phase = age % period;
+  if (phase < P.rest) return 0;
+  if (phase < P.rest + P.down) return (P.depth * (phase - P.rest)) / P.down;
+  return (P.depth * (period - phase)) / P.up;
+}
+
+/**
+ * 重播：你拖著要打的牌（量自參考影片六次出牌）。拿起時牌中心在原位上方 y 481（牌跟手牌一樣大），
+ * 手牌留下空位，左邊的牌往左讓 8 px、右邊的往右讓 9 px（另放的第 17 張不動）。
+ */
+export const HAND_DRAG = Object.freeze({ liftY: 481, spreadLeft: 8, spreadRight: 9 });
 
 /**
  * 依畫面位置排列：下、右、上、左。位置量自參考影片（每張 35×51、間距 36）：
@@ -165,34 +192,105 @@ export function riverPositions(position, count, bottomFlowerCount = 0) {
 // ── 動作列 ──────────────────────────────────────────────────────────
 /**
  * 出牌放大圈：打出的牌放大在出牌那家旁邊（黑底、金色外光）；輪到你決定吃碰時一直留著。
- * 參考截圖（對家打出）：外圈半徑 77.5（圈線 3 px 畫在 r = 76），牌 78×103。
- * 其他三家的位置量自參考影片：下 (580,518)、右 (870,315)、左 (300,322)。
+ * 參考截圖（對家打出）：外圈半徑 77.5（圈線 3 px 畫在 r = 76）。
+ * 牌 80×104（量自影片三家放大圈的牌面框）：只有牌面、沒有厚度、沒有深色描邊，圓角約 5 px，圖案置中。
+ * 位置量自參考影片 25 次出牌停住時的黑色圓盤中心（四家各自每次都一樣）：
+ *   下 (574.5,521.5)、右 (871,323.5)、上 (574.5,206.5)、左 (298,323.5)。
+ * 黑色圓盤約 82% 不透明，看得到底下的牌河。
  */
 export const DISCARD_POP = Object.freeze({
   r: 76,
-  tileW: 78,
-  tileH: 103,
+  tileW: 80,
+  tileH: 104,
+  diskAlpha: 0.82,
+  /**
+   * 重播：在出牌處出現時縮成 0.6（黑圈外徑 85 / 141）；飛回牌河時每格縮 17 px、0.1 秒縮到 0.30（外徑 42 / 141），
+   * 直線落在那一格牌的中間、牌高 0.33 處（影片左家 67.95–68.06 落在 (437,335)、對家 65.60–65.71 落在 (595,254)）。
+   */
+  startScale: 0.6,
+  endScale: 0.3,
+  landingY: 0.33,
+  /**
+   * 牌在黑色圓盤裡不是正中間：量自影片 19 次出牌停住時牌面四邊（亮度 50% 的位置），
+   * 三家的牌面中心都比圓盤中心偏右下約 (0.6, 0.55)（上 (575.0,207.1)、左 (298.7,324.0)、右 (871.5,324.0)）。
+   */
+  tileDx: 0.6,
+  tileDy: 0.55,
   spots: Object.freeze([
-    Object.freeze({ cx: 580, cy: 518 }),
-    Object.freeze({ cx: 870, cy: 315 }),
-    Object.freeze({ cx: 575, cy: 206 }),
-    Object.freeze({ cx: 300, cy: 322 }),
+    Object.freeze({ cx: 574.5, cy: 521.5 }),
+    Object.freeze({ cx: 871, cy: 323.5 }),
+    Object.freeze({ cx: 574.5, cy: 206.5 }),
+    Object.freeze({ cx: 298, cy: 323.5 }),
   ]),
 });
+/**
+ * 補花（打牌中摸到花才有，開場配牌的補花沒有）：量自影片 91.39 上家補花（第 5457 格摸牌）。
+ *   - 第 3 格（0.05 秒）字的下方冒出一團粉紅光暈，0.28 秒長完（影片光暈約 x 243–377、y 340–405）；
+ *   - 第 15 格（0.25 秒）起「補花」兩個字從中間往左右展開，0.42 秒展完；第 56 格（0.938 秒）全部消失。
+ * 位置跟吃碰槓大字一樣（上家 (306,336.5)）。兩個字一高一低：補 (266.5,328)、花 (341.5,343.5)，
+ * 字含外框約 74×79；白到粉紅的漸層字身 (250,228,240) → (229,162,201)、深紫紅外框、粉紅外光。
+ * 光暈是自己畫的一團粉紅雲（幾個橢圓疊起來）。
+ */
+export const FLOWER_CALLOUT = Object.freeze({
+  size: 71,
+  chars: Object.freeze([
+    Object.freeze({ text: '補', dx: -39.5, dy: -7.5 }),
+    Object.freeze({ text: '花', dx: 36, dy: 10 }),
+  ]),
+  /**
+   * 字的層次（由外到內）：往右下偏 (1,3) 的深紫紅陰影、深紫紅外框（字身外 6.5 px，帶粉紅外光）、
+   * 亮桃紅內框（字身外 3 px）、白裡透粉的字身（最下面才轉粉紅）。
+   */
+  shadow: Object.freeze([1, 3]),
+  outline: 6.5,
+  rim: 3,
+  outlineColor: '#5c0f3d',
+  rimColor: '#e0468f',
+  glow: 'rgba(255,105,195,0.9)',
+  fill: Object.freeze([[0, '#fff4fa'], [0.6, '#fde3f0'], [1, '#f4b8d8']]),
+  /** 字從中間往兩邊展開的半寬（展完時） */
+  halfWidth: 92,
+  splashFrom: 0.05,
+  splashTo: 0.28,
+  textFrom: 0.25,
+  textTo: 0.42,
+  /** 光暈：相對字中心的橢圓 [dx, dy, rx, ry]；長大時以 splashAt 為中心從 0.35 倍放大 */
+  splashAt: Object.freeze([4, 36]),
+  splash: Object.freeze(/** @type {Array<[number, number, number, number]>} */ ([
+    [-30, 38, 34, 22], [8, 32, 40, 26], [40, 40, 28, 20], [-4, 52, 36, 16],
+  ])),
+  splashColor: 'rgba(232,142,196,0.92)',
+});
 /** 對家打出時的放大圈（= DISCARD_POP 上方那個） */
-export const CLAIM_SPOTLIGHT = Object.freeze({ cx: 575, cy: 206, r: 76, tileW: 78, tileH: 103 });
+export const CLAIM_SPOTLIGHT = Object.freeze({ cx: 574.5, cy: 206.5, r: 76, tileW: 80, tileH: 104 });
 
 /**
- * 吃碰槓聽的喊聲大字（約 1.3 秒），量自參考影片：對家 (574,224)、下家 (840,340)、你在提示列中間 (580,490)；
+ * 吃碰槓聽的喊聲大字（出現 1 秒），量自參考影片：對家 (574,224)、下家 (840,340)、你在提示列中間 (580,490)；
  * 上家沒出現過，跟下家左右對稱。聽是藍字，在下家人物旁 (936,308)。
+ * 吃碰槓的字（影片四次停住時）：奶油色字身約 98×94，外面一圈約 3.5 px 橘邊、再一圈約 7 px 深褐外框（往外淡出），
+ * 背後一大片金黃筆刷從左下往右上刷過。
  */
 export const CALLOUT = Object.freeze({
   size: 112,
+  /** 橘邊、深褐外框、淡出的外緣：各往字外多少 px（字級 112 時） */
+  rim: 3.5,
+  outline: 10,
+  fade: 13,
+  /** 橘紅邊 (241,97,30)、深褐外框 (87,20,5)：量自影片 45.3、62.3 秒字停住時 */
+  rimColor: '#f1611e',
+  outlineColor: '#571405',
+  fadeColor: 'rgba(87,20,5,0.45)',
+  /** 背後的筆刷（相對字中心，字級 112 時） */
+  splash: Object.freeze(/** @type {Array<[number, number]>} */ ([
+    [-84, 78], [-88, 52], [-74, 30], [-50, 10], [-26, -18], [2, -40], [32, -56], [58, -66], [80, -66], [86, -50],
+    [96, -34], [94, -6], [78, 18], [56, 40], [26, 62], [-6, 74], [-38, 80], [-64, 82],
+  ])),
+  /** 字的中心：照影片字身（奶油色）的框對齊——你 (573.5,492.5)、下家 (842.5–845,335.5)、對家 (574.5,224) */
   spots: Object.freeze([
-    Object.freeze({ cx: 575, cy: 490 }),
-    Object.freeze({ cx: 840, cy: 340 }),
-    Object.freeze({ cx: 574, cy: 224 }),
-    Object.freeze({ cx: 310, cy: 340 }),
+    Object.freeze({ cx: 574.5, cy: 494 }),
+    Object.freeze({ cx: 844, cy: 336.5 }),
+    Object.freeze({ cx: 574.5, cy: 223 }),
+    Object.freeze({ cx: 306, cy: 336.5 }),
   ]),
   readySpots: Object.freeze([
     Object.freeze({ cx: 580, cy: 490 }),
@@ -202,21 +300,84 @@ export const CALLOUT = Object.freeze({
   ]),
 });
 
-/** 聽牌後人物旁的青綠色「聽」圓章：下家量自參考影片 (884,137)；上家左右對稱，對家放在頭像右上。 */
+/**
+ * 喊聲大字出現後的大小（量自影片三次喊聲的字身面積）：從 0.3 倍放大，0.135 秒時衝到 1.17 倍，0.22 秒回到 1 倍。
+ * @param {number|undefined} age 出現後幾秒（不知道就是 1 倍）
+ */
+export function calloutScale(age) {
+  if (age === undefined || !(age >= 0)) return 1;
+  if (age < 0.135) return 0.3 + (1.17 - 0.3) * (age / 0.135);
+  if (age < 0.22) return 1.17 - 0.17 * ((age - 0.135) / 0.085);
+  return 1;
+}
+
+/**
+ * 聽牌後人物旁的青綠色「聽」圓章。下家量自參考影片（74–97 秒）：圓心 (889,143.5)，
+ * 白環外緣半徑 28、環寬約 3.5，字 28×28；上家左右對稱，對家放在頭像右上。
+ * 打出聽牌那張後第 3 格（0.05 秒）才出現，先彈出（0.27 秒內從 42% 放大到 112% 再回 100%，原動畫約每兩格一步），
+ * 出現後 2.470 秒第一次連跳兩下（先高 9、再高 4），之後每 2.7807 秒一次
+ * （影片逐格量：下家 73.469 打出、第 4390 格出現；八次跳在第 4538、4705、4871、5037、5202、5368、5535、5701 格看得到抬起，
+ * 原動畫約 30 fps，起跳有 ±1 格的抖動，取最小平方：每 166.04 格）。
+ */
 export const READY_BADGE = Object.freeze({
-  r: 24,
+  r: 26.5,
+  ring: 3.5,
+  glyph: 32.5,
   spots: Object.freeze([
     null,
-    Object.freeze({ cx: 885, cy: 140 }),
+    Object.freeze({ cx: 889, cy: 143.5 }),
     Object.freeze({ cx: 636, cy: 52 }),
-    Object.freeze({ cx: 265, cy: 140 }),
+    Object.freeze({ cx: 261, cy: 143.5 }),
   ]),
+  /** 宣告聽牌後幾秒才出現 */
+  delay: 0.05,
+  /** [出現後第幾格（59.711 fps）, 倍率]：彈出（逐格量青綠圓面的高度） */
+  popIn: Object.freeze([[0, 0.42], [1, 0.5], [2, 0.75], [3, 0.75], [4, 0.98], [5, 1], [6, 1.08], [7, 1.08], [8, 1.125], [10, 1.125], [11, 1.08], [13, 1.08], [14, 1.06], [15, 1.04], [16, 1]]
+    .map(([k, v]) => Object.freeze([k / 59.711, v]))),
+  /** 出現後第一次跳的時間、之後每次的間隔（秒） */
+  hopFirst: 2.47,
+  hopPeriod: 2.7807,
+  /** [秒, 往上 px]：一次連跳 */
+  hop: Object.freeze([[0, 0], [0.017, 2], [0.033, 4], [0.05, 9], [0.083, 9], [0.1, 6], [0.117, 3], [0.133, 0], [0.167, 0], [0.183, 1], [0.2, 3], [0.217, 4], [0.25, 4], [0.267, 2], [0.283, 1], [0.3, 0]]),
 });
+
+/**
+ * 分段線性內插（keys 依 x 排好；超出範圍取兩端的值）。
+ * @param {ReadonlyArray<readonly [number, number]>} keys @param {number} x
+ */
+export function interpolate(keys, x) {
+  if (x <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) {
+    const [x1, y1] = keys[i];
+    if (x <= x1) {
+      const [x0, y0] = keys[i - 1];
+      return x1 === x0 ? y1 : y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+
+/**
+ * 聽牌圓章在宣告後第 age 秒的大小與上移（不知道時間時靜止；還沒出現時 scale 0）。
+ * @param {number|null|undefined} age
+ * @returns {{scale: number, lift: number}}
+ */
+export function readyBadgeMotion(age) {
+  if (age == null || !(age >= 0)) return { scale: 1, lift: 0 };
+  const B = READY_BADGE;
+  const shown = age - B.delay;
+  if (shown < 0) return { scale: 0, lift: 0 };
+  const scale = interpolate(/** @type {any} */ (B.popIn), shown);
+  const since = shown - B.hopFirst;
+  const lift = since >= 0 ? interpolate(/** @type {any} */ (B.hop), since % B.hopPeriod) : 0;
+  return { scale, lift };
+}
 
 /** 參考畫面：圓鈕直徑 102、中心 y 489.5，間距 180；取消 986..1085 × 468..511。 */
 export const ACTION_BAR = Object.freeze({
-  top: 427,
-  bottom: 550,
+  // 暗下來的帶子：影片上緣紅褐線 y 426、到手牌上緣 553
+  top: 426,
+  bottom: 553,
   centerY: 490,
   radius: 51,
   order: Object.freeze(['chow', 'pong', 'kong', 'ready', 'win']),
@@ -229,7 +390,8 @@ export const ACTION_BAR = Object.freeze({
    */
   hintLayout: Object.freeze({
     x: Object.freeze({ chow: 135, pong: 282, kong: 428, ready: 575, win: 888 }),
-    hint: Object.freeze({ x: 645, y1: 478, y2: 505, size: 21 }),
+    // 說明兩行字：影片第一行 650..833 × 466..481，第二行「不可」674..713 × 494..509
+    hint: Object.freeze({ x: 648, y1: 475, y2: 503, size: 23.5 }),
   }),
   late: Object.freeze({
     x: Object.freeze({ ready: 707, kong: 887 }),
@@ -279,10 +441,12 @@ export const TOP_BAR = Object.freeze({
 });
 
 // ── 狀態列 ──────────────────────────────────────────────────────────
+/** 量自參考影片：黑底從手牌下緣 y 670 起；字、圖示與門風鈕的中線 y 690（字 676..704）。 */
 export const STATUS_BAR = Object.freeze({
-  y: 676,
-  h: 44,
-  windBadge: Object.freeze({ x: 1058, y: 678, w: 82, h: 27 }),
+  y: 670,
+  h: 50,
+  cy: 690,
+  windBadge: Object.freeze({ x: 1057, y: 676, w: 83, h: 29 }),
 });
 
 // ── 三家人物、名牌、所在地 ──────────────────────────────────────────

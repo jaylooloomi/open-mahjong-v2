@@ -41,7 +41,7 @@ const totalRemaining = (/** @type {{waits:Array<{remaining:number}>}} */ c) => c
 /** 補聽、補槓能按時的橘色 */
 const B_ORANGE = Object.freeze(['#ffb36a', '#f55100']);
 /** 喊聲大字 */
-const CALLOUT_LABELS = Object.freeze({ pong: '碰', chow: '吃', kong: '槓', concealedKong: '槓', addedKong: '槓', ready: '聽' });
+const CALLOUT_LABELS = Object.freeze({ pong: '碰', chow: '吃', kong: '槓', concealedKong: '槓', addedKong: '槓', ready: '聽', flower: '補花' });
 const WIN_TITLES = Object.freeze({ tsumo: '自摸', ron: '胡牌', robKong: '搶槓胡', eightFlowers: '八仙過海', robFlower: '七搶一' });
 const LOSER_VERBS = Object.freeze({ ron: '放槍', robKong: '被搶槓', robFlower: '被搶花' });
 
@@ -74,17 +74,19 @@ export function groundTruth(scene) {
 
 /** @param {SceneItem} item */
 export function boundsOf(item) {
-  if (item.type === 'circle') return [item.cx - item.r, item.cy - item.r, item.r * 2, item.r * 2];
-  if (item.type === 'ellipse') return [item.cx - item.rx, item.cy - item.ry, item.rx * 2, item.ry * 2];
+  // shiftX：整段一起滑動（提示列滑進滑出）
+  const sx = item.shiftX ?? 0;
+  if (item.type === 'circle') return [item.cx - item.r + sx, item.cy - item.r, item.r * 2, item.r * 2];
+  if (item.type === 'ellipse') return [item.cx - item.rx + sx, item.cy - item.ry, item.rx * 2, item.ry * 2];
   if (item.type === 'text') {
     // 文字的框用字寬估計：中日韓字一個字寬 = 字級，其他約 0.58 倍
     const size = item.size ?? 16;
     const w = [...String(item.text ?? '')].reduce((sum, ch) => sum + (ch.codePointAt(0) > 0x2e80 ? size : size * 0.58), 0);
     const x = item.align === 'center' ? item.x - w / 2 : item.align === 'right' || item.align === 'end' ? item.x - w : item.x;
     const y = item.baseline === 'top' ? item.y : item.baseline === 'bottom' || item.baseline === 'alphabetic' ? item.y - size : item.y - size / 2;
-    return [Math.round(x), Math.round(y), Math.round(w), size];
+    return [Math.round(x + sx), Math.round(y), Math.round(w), size];
   }
-  return [item.x, item.y, item.w, item.h];
+  return [item.x + sx, item.y, item.w, item.h];
 }
 
 /**
@@ -159,11 +161,11 @@ class SceneBuilder {
     this.dealerMarker();
     this.plates();
     this.readyBadges();
-    this.flowers();
+    this.flowers({ mine: false });
     this.rivers();
+    this.flowers({ mine: true });
     this.racks();
     this.activeLine();
-    this.claimSpotlight();
     this.timer();
     this.actionBar();
     this.callout();
@@ -175,6 +177,8 @@ class SceneBuilder {
       this.bottomMelds();
       this.bottomHand();
     }
+    // 出牌放大圈蓋在手牌上面（影片：你打出的那張放大在手牌上緣）
+    this.claimSpotlight();
     this.waitPreview();
     stickerColumn(this);
     winOverlay(this);
@@ -230,7 +234,8 @@ class SceneBuilder {
    * @param {Rect} r
    * @param {number|null} id 實體牌 id；null = 看不到
    * @param {string} style stand | flat | back（左右牌架看不到的牌另用 slat()）
-   * @param {{edge?:number, area:string, seat?:number|null, index?:number, faceDown?:boolean, dim?:boolean|'idle', outline?:string|null, rotation?:number}} o
+   * @param {{edge?:number, area:string, seat?:number|null, index?:number, faceDown?:boolean, dim?:boolean|'idle', outline?:string|null, rotation?:number, faceTurn?:boolean}} o
+   *   faceTurn：平放牌的圖案倒過來（對家擺在自己面前的牌，圖案朝向他）
    */
   tile(r, id, style, o) {
     const faceUp = id != null && !o.faceDown;
@@ -241,6 +246,7 @@ class SceneBuilder {
     if (o.dim) item.dim = o.dim;
     if (o.outline) item.outline = o.outline;
     if (o.rotation) item.rotation = o.rotation;
+    if (o.faceTurn) item.faceTurn = true;
     item.gt = { type: 'tile', label: kind == null ? 'back' : LABELS[kind], area: o.area, seat: o.seat ?? null, index: o.index ?? 0 };
     return this.push(item);
   }
@@ -379,8 +385,9 @@ class SceneBuilder {
     const match = this.obs.match;
     const me = this.seatAt(0);
     this.push({ type: 'rect', x: 0, y: S.y, w: L.WIDTH, h: S.h, fill: '#050505' });
-    const cy = S.y + S.h / 2 + 1;
-    this.text(15, cy, `${roundLabel(match)}${fmt(match.base)}底${fmt(match.perTai)}台`, { size: 24, weight: 'bold', color: '#ffffff' });
+    const cy = S.cy;
+    // 字是一般粗細、略灰的白（影片的字比粗體細）
+    this.text(24, cy, `${roundLabel(match)}${fmt(match.base)}底${fmt(match.perTai)}台`, { size: 24.5, color: '#ececec' });
     const seat = me?.seat ?? 0;
     const profile = /** @type {{coins?:number, score?:number, rating?:number}|undefined} */ (this.ui.replay?.players?.[seat]);
     const net = match.netScores?.[seat] ?? 0;
@@ -388,29 +395,30 @@ class SceneBuilder {
     const coins = profile ? (profile.coins ?? 0) + net : match.startingChips + score;
     const points = profile ? profile.score ?? 0 : score;
     const rating = profile ? profile.rating ?? 0 : 0;
-    for (const [x, icon, value] of /** @type {Array<[number, string, number]>} */ ([[357, '幣', coins], [552, '分', points], [750, '戰', rating]])) {
+    for (const [x, icon, value] of /** @type {Array<[number, string, number]>} */ ([[359, '幣', coins], [555, '分', points], [750, '戰', rating]])) {
       this.push({ type: 'circle', cx: x, cy, r: 13, fill: '#050505', stroke: '#ffffff', lineWidth: 2 });
       this.text(x, cy + 1, icon, { size: 15, weight: 'bold', align: 'center', color: '#ffffff' });
-      const item = this.text(x + 28, cy, fmt(value), { size: 25, weight: 'bold', color: '#ffffff' });
+      const item = this.text(x + 28, cy + 1, fmt(value), { size: 25, color: '#f2f2f2' });
       item.gt = { type: 'status', label: `${icon} ${fmt(value)}`, area: 'statusBar', seat, index: 0 };
     }
     if (me) {
       let x = 1052;
       if (me.ready?.declared) {
         x -= 34;
-        this.chip(x, S.y + 11, me.ready.earth ? '地聽' : '聽', THEME.accent.amber, '#2a1600', 12);
+        this.chip(x, cy - 12, me.ready.earth ? '地聽' : '聽', THEME.accent.amber, '#2a1600', 12);
       }
       if (me.isDealer) {
         x -= 30;
-        this.chip(x, S.y + 11, '莊', '#ff6f61', '#fff', 12);
+        this.chip(x, cy - 12, '莊', '#ff6f61', '#fff', 12);
       }
       const b = S.windBadge;
       this.push({
         type: 'roundRect', x: b.x, y: b.y, w: b.w, h: b.h, r: 5,
         fill: { kind: 'linear', x0: 0, y0: b.y, x1: 0, y1: b.y + b.h, stops: [[0, '#8be05a'], [0.5, '#3fae2a'], [1, '#2a8a1c']] },
-        stroke: '#d8ffc0', lineWidth: 1.2,
+        stroke: 'rgba(216,255,192,0.45)', lineWidth: 1,
       });
-      this.text(b.x + b.w / 2, b.y + b.h / 2 + 1, `門風${WIND_NAMES[me.wind]}`, { size: 21, weight: 'bold', align: 'center', color: '#ffffff', stroke: 'rgba(20,70,10,0.6)', strokeWidth: 2 });
+      // 影片的字幾乎撐滿整顆鈕（三個字寬 68），一般粗細、沒有描邊
+      this.text(b.x + b.w / 2, cy + 1, `門風${WIND_NAMES[me.wind]}`, { size: 23, align: 'center', color: '#ffffff' });
     }
   }
 
@@ -588,8 +596,10 @@ class SceneBuilder {
         marks.push({ type: 'text', x: spot.x + g.w - 5, y: spot.y + 5.5, text: '聽', size: 10, color: '#2a1600', align: 'center', baseline: 'middle', weight: 'bold', family: 'ui', forTileId: d.tile });
       }
       if (latest) {
-        // 參考影片：最新打出的那張上方一個紅色倒三角
-        marks.push({ type: 'triangle', cx: spot.x + g.w / 2, cy: spot.y - 7, size: 12, dir: 'down', fill: '#ff4d2e', stroke: '#7a1300', forTileId: d.tile });
+        // 參考影片：最新打出的那張上方一個長三角指標，尖端在牌的上緣，落進牌河後一上一下地跳
+        const P = L.RIVER_POINTER;
+        const tipY = spot.y - P.lift + L.pointerDrop(this.ui.pointerAge);
+        marks.push({ type: 'pointer', cx: spot.x + g.w / 2 + P.dx, tipY, w: P.w, h: P.h, forTileId: d.tile });
       }
     }
     for (const m of marks) this.push(m);
@@ -597,15 +607,21 @@ class SceneBuilder {
 
   // ── 花牌 ──────────────────────────────────────────────────────────
 
-  flowers() {
+  /**
+   * 花牌。你的花在牌河前面（影片上疊在牌河上），別家的花在牌河後面。
+   * @param {{mine: boolean}} which mine：只畫你的（true）或只畫別家的（false）
+   */
+  flowers({ mine }) {
     for (let position = 0; position < 4; position++) {
+      if ((position === 0) !== mine) continue;
       const seat = this.seatAt(position);
       if (!seat) continue;
       seat.flowers.forEach((id, i) => {
         if (position === 0) {
           this.tile(L.bottomFlowerRect(i, seat.flowers.length), id, 'flat', { edge: L.FLOWER.edge, area: 'flower', seat: seat.seat, index: i });
         } else {
-          this.tile(L.opponentFlowerRect(position, i), id, 'flat', { edge: 4, area: 'flower', seat: seat.seat, index: i });
+          // 對家的花圖案朝他（影片上是倒的）
+          this.tile(L.opponentFlowerRect(position, i), id, 'flat', { edge: 4, area: 'flower', seat: seat.seat, index: i, faceTurn: position === L.POSITION.TOP });
         }
       });
     }
@@ -833,8 +849,17 @@ class SceneBuilder {
       const cand = id != null ? this.candidates.get(id) : undefined;
       if (cand) badges.push({ x, y, cand });
     };
-    main.forEach((id, j) => place(id, xs[j], j, 'hand'));
-    if (hasExtra) place(extra, L.HAND.extraX, main.length, 'drawn');
+    // 重播你出牌的那一下：拖起的牌留空位、兩邊讓開，放開後合攏（null = 這一刻不畫）
+    const moved = this.handMotionXs(seat, capacity, main, xs, hasExtra ? extra : null);
+    main.forEach((id, j) => {
+      const x = moved ? moved.main[j] : xs[j];
+      if (x != null) place(id, x, j, 'hand');
+    });
+    if (hasExtra) {
+      const x = moved ? moved.extra : L.HAND.extraX;
+      if (x != null) place(extra, x, main.length, 'drawn');
+    }
+    this.draggedTile(seat, moved?.from ?? null);
     for (const { x, y, cand } of badges) {
       const total = totalRemaining(cand);
       const best = total > 0 && total === this.maxCandidate;
@@ -845,6 +870,69 @@ class SceneBuilder {
       });
       this.text(x + L.HAND.tileW / 2, y - 13.5, `聽${total}`, { size: 13, weight: 'bold', align: 'center', color: best ? '#2a1600' : THEME.accent.amber });
     }
+  }
+
+  /**
+   * 重播你出牌時手牌每張的 x（量自參考影片六次出牌，見 L.HAND_DRAG）：
+   *   拖著：那張留空位，左邊的往左讓、右邊的往右讓（拖的是另放的那張就不讓）；
+   *   放開後：從讓開的樣子合攏到新的位置，摸到的那張先消失一下再出現在它的位置。
+   * 沒有動畫時回傳 null。from = 拖起那張原本的 x。
+   * @param {SeatView} seat @param {number} capacity @param {(number|null)[]} main @param {number[]} xs @param {number|null} extra
+   * @returns {{main: (number|null)[], extra: number|null, from: number|null} | null}
+   */
+  handMotionXs(seat, capacity, main, xs, extra) {
+    const m = this.ui.handMotion;
+    if (!m) return null;
+    const D = L.HAND_DRAG;
+    if (m.lifted != null) {
+      if (extra != null && m.lifted === extra) return { main: xs.slice(), extra: null, from: L.HAND.extraX };
+      const r = main.indexOf(m.lifted);
+      if (r < 0) return null;
+      const spread = m.spread ?? 1;
+      return {
+        main: xs.map((x, j) => (j === r ? null : j < r ? x - D.spreadLeft * spread : x + D.spreadRight * spread)),
+        extra: extra != null ? L.HAND.extraX : null,
+        from: xs[r],
+      };
+    }
+    if (m.closing == null || !m.prevMain) return null;
+    // 放開前的樣子：舊手牌照一樣的規則分成一排加另放的那張，拿走的那張兩邊讓開
+    const before = this.splitConcealed({ ...seat, hand: m.prevMain, drawn: m.prevExtra ?? null, hasDrawnTile: m.prevExtra != null }, capacity);
+    const beforeXs = L.bottomHandXs(seat.melds.length, before.main.length);
+    const r = before.main.indexOf(m.removed);
+    /** @type {Map<number, number>} */
+    const from = new Map();
+    before.main.forEach((id, k) => {
+      if (id == null || k === r) return;
+      from.set(id, beforeXs[k] + (r < 0 ? 0 : k < r ? -D.spreadLeft : D.spreadRight));
+    });
+    const p = m.closing;
+    const lerp = (/** @type {number} */ a, /** @type {number} */ b) => a + (b - a) * p;
+    return {
+      main: main.map((id, j) => {
+        const x0 = id == null ? undefined : from.get(id);
+        if (x0 !== undefined) return lerp(x0, xs[j]);
+        // 摸到的那張（原本另放在右邊）：先停在原處，消失一下，動畫結束才出現在它的位置
+        return m.drawnHidden ? null : L.HAND.extraX;
+      }),
+      extra: extra != null ? L.HAND.extraX : null,
+      from: null,
+    };
+  }
+
+  /**
+   * 重播：你拖著要打的那張（跟手牌一樣大），先拿起到原位上方，再移到放開的地方。
+   * @param {SeatView} seat @param {number|null} slotX 拖起那張原本的 x
+   */
+  draggedTile(seat, slotX) {
+    const d = this.ui.drag;
+    if (!d || slotX == null) return;
+    const H = L.HAND;
+    const x0 = slotX + H.tileW / 2;
+    const y0 = L.HAND_DRAG.liftY;
+    const cx = x0 + (d.to[0] - x0) * d.move;
+    const cy = y0 + (d.to[1] - y0) * d.move;
+    this.tile({ x: cx - H.tileW / 2, y: cy - H.tileH / 2, w: H.tileW, h: H.tileH }, d.tile, 'stand', { edge: H.edge, area: 'drag', seat: seat.seat, index: 0 });
   }
 
   /**
@@ -863,13 +951,13 @@ class SceneBuilder {
 
   /** 可以吃碰（或搶槓）時，那張牌放大顯示在桌面上方；回傳那張牌與打出的人，不顯示就是 null。 */
   spotlight() {
+    // 重播：剛打出的牌從出牌處飛到出牌那家旁邊放大，停一下再飛回牌河
+    const pop = this.ui.discardPop;
+    if (pop) return { tile: pop.tile, seat: pop.seat };
     const req = this.obs.request;
     if (req && (req.kind === 'claim' || req.kind === 'robKong') && req.tile != null && (this.ui.promptMode === 'main' || this.ui.promptMode === 'variants')) {
       return { tile: req.tile, seat: req.fromSeat ?? null };
     }
-    // 重播：剛打出的牌短暫放大在出牌那家旁邊
-    const pop = this.ui.discardPop;
-    if (pop) return { tile: pop.tile, seat: pop.seat };
     return null;
   }
 
@@ -910,18 +998,61 @@ class SceneBuilder {
     if (!lifted) return;
     const P = L.DISCARD_POP;
     const position = lifted.seat == null ? L.POSITION.TOP : this.positionOf(lifted.seat);
-    const { cx, cy } = P.spots[position];
+    const { cx, cy, scale: k } = this.popPlace(position, lifted);
+    // 金色外光只是一圈（圓盤半透明，裡面不能有顏色）；框線是飽和的亮黃（影片 #ffe972，不是米白：縮小時跟黑底混起來才不會變成灰白）
+    const f0 = (P.r - 6) / (P.r + 10);
     this.push({
-      type: 'circle', cx, cy, r: P.r + 10,
-      fill: { kind: 'radial', x0: cx, y0: cy, r0: P.r - 6, x1: cx, y1: cy, r1: P.r + 10, stops: [[0, 'rgba(255,236,170,1)'], [0.35, 'rgba(255,200,90,0.85)'], [1, 'rgba(255,160,40,0)']] },
+      type: 'circle', cx, cy, r: (P.r + 10) * k,
+      fill: {
+        kind: 'radial', x0: cx, y0: cy, r0: 0, x1: cx, y1: cy, r1: (P.r + 10) * k,
+        stops: [[0, 'rgba(255,223,103,0)'], [f0 - 0.002, 'rgba(255,223,103,0)'], [f0, 'rgba(255,223,103,1)'], [f0 + 0.35 * (1 - f0), 'rgba(240,189,91,0.85)'], [1, 'rgba(255,160,40,0)']],
+      },
     });
+    // 黑色圓盤約 82% 不透明（影片看得到底下的牌河），中間稍亮一點
+    const a = P.diskAlpha;
     this.push({
-      type: 'circle', cx, cy, r: P.r - 2,
-      fill: { kind: 'radial', x0: cx, y0: cy - 20, r0: 8, x1: cx, y1: cy, r1: P.r, stops: [[0, 'rgba(30,30,30,0.98)'], [1, 'rgba(4,4,4,0.98)']] },
-      stroke: '#fff1c4', lineWidth: 3,
+      type: 'circle', cx, cy, r: (P.r - 2) * k,
+      fill: { kind: 'radial', x0: cx, y0: cy - 20 * k, r0: 8 * k, x1: cx, y1: cy, r1: P.r * k, stops: [[0, `rgba(24,24,24,${a})`], [1, `rgba(0,0,0,${a})`]] },
+      stroke: '#ffe972', lineWidth: 3 * k,
       gt: { type: 'pop', label: LABELS[kindOf(lifted.tile)], area: 'pop', seat: lifted.seat, index: position },
     });
-    this.tile({ x: cx - P.tileW / 2, y: cy - P.tileH / 2, w: P.tileW, h: P.tileH }, lifted.tile, 'flat', { edge: 8, area: 'claim', seat: lifted.seat, index: 0 });
+    const w = P.tileW * k;
+    const h = P.tileH * k;
+    this.tile({ x: cx - w / 2 + P.tileDx * k, y: cy - h / 2 + P.tileDy * k, w, h }, lifted.tile, 'face', { area: 'claim', seat: lifted.seat, index: 0 });
+  }
+
+  /**
+   * 放大圈這一刻的中心與大小。重播照影片：在出牌處縮小出現 → 飛到定位放大 → 停住 → 飛回牌河那一格並縮小。
+   * @param {number} position @param {{tile:number, seat:number|null}} lifted
+   */
+  popPlace(position, lifted) {
+    const P = L.DISCARD_POP;
+    const spot = P.spots[position];
+    const pop = this.ui.discardPop;
+    if (!pop || pop.tile !== lifted.tile) return { cx: spot.cx, cy: spot.cy, scale: 1 };
+    const lerp = (/** @type {number} */ a, /** @type {number} */ b, /** @type {number} */ p) => a + (b - a) * p;
+    if (pop.flyOut != null) {
+      const to = this.riverLanding(position, lifted) ?? spot;
+      return { cx: lerp(spot.cx, to.cx, pop.flyOut), cy: lerp(spot.cy, to.cy, pop.flyOut), scale: lerp(1, P.endScale, pop.flyOut) };
+    }
+    const from = pop.from ? { cx: pop.from[0], cy: pop.from[1] } : spot;
+    const p = pop.flyIn ?? 1;
+    return { cx: lerp(from.cx, spot.cx, p), cy: lerp(from.cy, spot.cy, p), scale: lerp(P.startScale, 1, p) };
+  }
+
+  /**
+   * 放大圈飛回牌河時落下的地方：那張牌在牌河裡的格子（牌面中間）。
+   * @param {number} position @param {{tile:number, seat:number|null}} lifted
+   */
+  riverLanding(position, lifted) {
+    const seat = lifted.seat == null ? null : this.obs.seats[lifted.seat];
+    if (!seat) return null;
+    const shown = seat.discards.filter((d) => !d.claimed);
+    const index = shown.findIndex((d) => d.tile === lifted.tile);
+    if (index < 0) return null;
+    const spot = L.riverPositions(position, shown.length, position === L.POSITION.BOTTOM ? seat.flowers.length : 0)[index];
+    const g = L.RIVER_GRIDS[position];
+    return { cx: spot.x + g.w / 2, cy: spot.y + g.h * L.DISCARD_POP.landingY };
   }
 
   // ── 倒數 ──────────────────────────────────────────────────────────
@@ -935,12 +1066,16 @@ class SceneBuilder {
     const t = this.ui.turnTimer ?? this.ui.timer;
     if (!t || !(t.seconds > 0)) return;
     const position = this.positionOf(t.seat);
+    const first = this.items.length;
+    const fade = 'fade' in t && t.fade != null ? t.fade : null;
     if (position === L.POSITION.BOTTOM) {
-      const raised = this.ui.promptMode != null && this.ui.promptMode !== 'none';
+      const raised = fade != null || (this.ui.promptMode != null && this.ui.promptMode !== 'none');
       this.alarmClock(t, raised ? L.TURN_TIMER.raised : L.TURN_TIMER.spots[0]);
     } else {
       this.timerDisc(t, L.TURN_TIMER.spots[position]);
     }
+    // 放棄吃碰後鬧鐘淡掉
+    if (fade != null) for (const item of this.items.slice(first)) item.alpha = (item.alpha ?? 1) * (1 - fade);
   }
 
   /** 紅底金框圓盤 @param {{seat:number, seconds:number}} t @param {{cx:number, cy:number}} at */
@@ -993,7 +1128,8 @@ class SceneBuilder {
   redFace(cx, cy, r, seconds) {
     this.push({
       type: 'circle', cx, cy, r,
-      fill: { kind: 'radial', x0: cx - r * 0.3, y0: cy - r * 0.4, r0: 2, x1: cx, y1: cy, r1: r, stops: [[0, '#ff5a4a'], [0.7, '#e01b1b'], [1, '#a30d12']] },
+      // 影片的紅底是很純的紅 (230,0,3)，沒有亮點，只有外緣往內約 6 px 漸暗（26 px 處 (213,1,2)、29 px 處 (182,2,0)）
+      fill: { kind: 'radial', x0: cx, y0: cy, r0: 0, x1: cx, y1: cy, r1: r, stops: [[0, '#e60103'], [0.78, '#e40103'], [0.9, '#d40002'], [1, '#b40001']] },
       stroke: '#8a0a0e', lineWidth: 1.5,
     });
     this.text(cx, cy + 2, String(seconds), { size: 38, weight: 'bold', align: 'center', color: '#ffffff', stroke: 'rgba(120,0,0,0.45)', strokeWidth: 2 });
@@ -1010,40 +1146,95 @@ class SceneBuilder {
     const { cx, cy } = (ready ? L.CALLOUT.readySpots : L.CALLOUT.spots)[position];
     const label = CALLOUT_LABELS[c.kind] ?? '';
     if (!label) return;
-    // 參考影片：從約一半大小放大出現（約 0.15 秒），背後一道金色筆刷
-    const grow = Math.min(1, (c.age ?? 1) / 0.15);
-    const size = Math.round(L.CALLOUT.size * (0.55 + 0.45 * grow));
-    if (!ready) {
-      const k = size / L.CALLOUT.size;
-      const pts = /** @type {Array<[number, number]>} */ ([[-62, 52], [-70, 30], [-60, 6], [-40, -14], [-30, -10], [-44, 10], [-50, 32], [-36, 50], [-6, 58], [-30, 64]]);
-      this.push({ type: 'polygon', points: pts.map(([x, y]) => [cx + x * k, cy + y * k]), fill: '#f2b51c', stroke: '#c98a00', lineWidth: 1 });
+    if (c.kind === 'flower') {
+      this.flowerCallout(L.CALLOUT.spots[position], c);
+      return;
     }
-    const fill = ready
-      ? { kind: 'linear', x0: 0, y0: cy - size / 2, x1: 0, y1: cy + size / 2, stops: [[0, '#5fc8ff'], [1, '#1550c8']] }
-      : { kind: 'linear', x0: 0, y0: cy - size / 2, x1: 0, y1: cy + size / 2, stops: [[0, '#fff6b0'], [0.45, '#ffc23a'], [1, '#ff6a00']] };
-    const rim = ready ? '#0b2a78' : '#d8400a';
-    this.text(cx, cy, label, { size, weight: 900, align: 'center', color: '#ffffff', stroke: '#ffffff', strokeWidth: 16 });
-    const item = this.text(cx, cy, label, { size, weight: 900, align: 'center', color: fill, stroke: rim, strokeWidth: 8 });
+    const C = L.CALLOUT;
+    if (ready) {
+      // 聽：藍字白邊，從約一半大小放大出現（約 0.15 秒）
+      const grow = Math.min(1, (c.age ?? 1) / 0.15);
+      const size = Math.round(C.size * (0.55 + 0.45 * grow));
+      const fill = { kind: 'linear', x0: 0, y0: cy - size / 2, x1: 0, y1: cy + size / 2, stops: [[0, '#5fc8ff'], [1, '#1550c8']] };
+      this.text(cx, cy, label, { size, weight: 900, align: 'center', color: '#ffffff', stroke: '#ffffff', strokeWidth: 16 });
+      const item = this.text(cx, cy, label, { size, weight: 900, align: 'center', color: fill, stroke: '#0b2a78', strokeWidth: 8 });
+      item.gt = { type: 'callout', label, area: 'callout', seat: c.seat, index: 0 };
+      return;
+    }
+    // 吃碰槓（影片）：放大衝過頭再回來；背後一大片金黃筆刷，字是奶油色字身、橘紅邊、深褐外框
+    // （顏色量自影片 45.3、62.3 秒：橘紅邊中位數 (241,97,30)、外框平均 (87,20,5)）
+    const k = L.calloutScale(c.age);
+    const size = C.size * k;
+    this.push({ type: 'polygon', points: C.splash.map(([x, y]) => [cx + x * k, cy + y * k]), fill: '#ecb622' });
+    const dark = C.outlineColor;
+    this.text(cx, cy, label, { size, weight: 900, align: 'center', color: dark, stroke: C.fadeColor, strokeWidth: 2 * C.fade * k });
+    this.text(cx, cy, label, { size, weight: 900, align: 'center', color: dark, stroke: dark, strokeWidth: 2 * C.outline * k });
+    this.text(cx, cy, label, { size, weight: 900, align: 'center', color: C.rimColor, stroke: C.rimColor, strokeWidth: 2 * C.rim * k });
+    const fill = { kind: 'linear', x0: 0, y0: cy - size * 0.42, x1: 0, y1: cy + size * 0.42, stops: [[0, '#fff4d6'], [0.55, '#ffe6bd'], [1, '#fdc97a']] };
+    const item = this.text(cx, cy, label, { size, weight: 900, align: 'center', color: fill });
     item.gt = { type: 'callout', label, area: 'callout', seat: c.seat, index: 0 };
+  }
+
+  /**
+   * 補花（重播：打牌中摸到花）：字下方先冒出一團粉紅光暈，接著「補花」兩個字從中間往左右展開
+   * （補在左上、花在右下），白到粉紅的漸層字身、深紫紅外框、粉紅外光。時間與位置見 L.FLOWER_CALLOUT。
+   * @param {{cx:number, cy:number}} spot @param {{seat:number, age?:number}} c
+   */
+  flowerCallout({ cx, cy }, c) {
+    const F = L.FLOWER_CALLOUT;
+    const age = c.age ?? 1;
+    const grow = Math.max(0, Math.min(1, (age - F.splashFrom) / (F.splashTo - F.splashFrom)));
+    if (age >= F.splashFrom) {
+      // 先快後慢地長大
+      const k = 0.35 + 0.65 * (1 - (1 - grow) ** 2);
+      const [ax, ay] = F.splashAt;
+      for (const [dx, dy, rx, ry] of F.splash) {
+        this.push({ type: 'ellipse', cx: cx + ax + (dx - ax) * k, cy: cy + ay + (dy - ay) * k, rx: rx * k, ry: ry * k, fill: F.splashColor });
+      }
+    }
+    const open = Math.max(0, Math.min(1, (age - F.textFrom) / (F.textTo - F.textFrom)));
+    if (open <= 0) return;
+    const half = F.halfWidth * open;
+    const clip = { x: cx - half, y: cy - F.size * 1.4, w: half * 2, h: F.size * 2.8 };
+    /** @type {any} */
+    let last = null;
+    for (const ch of F.chars) {
+      const x = cx + ch.dx;
+      const y = cy + ch.dy;
+      const fill = { kind: 'linear', x0: 0, y0: y - F.size * 0.45, x1: 0, y1: y + F.size * 0.45, stops: F.fill };
+      const base = { type: 'text', x, y, text: ch.text, size: F.size, weight: 900, align: 'center', baseline: 'middle', family: 'ui', clip };
+      const dark = F.outlineColor;
+      this.push({ ...base, x: x + F.shadow[0], y: y + F.shadow[1], color: dark, stroke: dark, strokeWidth: F.outline * 2 });
+      this.push({ ...base, color: dark, stroke: dark, strokeWidth: F.outline * 2, shadow: { color: F.glow, blur: 10 } });
+      this.push({ ...base, color: F.rimColor, stroke: F.rimColor, strokeWidth: F.rim * 2 });
+      this.push({ ...base, color: fill, stroke: fill, strokeWidth: 1 });
+      last = this.items[this.items.length - 1];
+    }
+    if (last) last.gt = { type: 'callout', label: '補花', area: 'callout', seat: c.seat, index: 0 };
   }
 
   /** 聽牌之後人物旁的青綠色「聽」圓章（重播才有） */
   readyBadges() {
     // 自摸後手牌換成整排時，聽牌標記跟著收起（影片 98.6 秒）
     if (!this.ui.replay || winRowActive(this.ui)) return;
+    const B = L.READY_BADGE;
     for (const position of [L.POSITION.RIGHT, L.POSITION.TOP, L.POSITION.LEFT]) {
       const seat = this.seatAt(position);
-      const spot = L.READY_BADGE.spots[position];
+      const spot = B.spots[position];
       if (!seat || !spot || !seat.ready?.declared) continue;
-      const { cx, cy } = spot;
-      const r = L.READY_BADGE.r;
+      // 宣告後彈出、之後定時跳兩下（影片量的）
+      const { scale, lift } = L.readyBadgeMotion(this.ui.readyAges?.[seat.seat]);
+      if (scale <= 0) continue;
+      const cx = spot.cx;
+      const cy = spot.cy - lift;
+      const r = B.r * scale;
       this.push({
         type: 'circle', cx, cy, r,
-        fill: { kind: 'radial', x0: cx - 5, y0: cy - 6, r0: 2, x1: cx, y1: cy, r1: r, stops: [[0, '#2f9a90'], [1, '#0f5a55']] },
-        stroke: '#ffffff', lineWidth: 2.5,
+        fill: { kind: 'radial', x0: cx + 3, y0: cy - 2, r0: 2, x1: cx, y1: cy, r1: r, stops: [[0, '#0a97aa'], [0.65, '#007f95'], [1, '#00566d']] },
+        stroke: '#ffffff', lineWidth: B.ring * scale,
         gt: { type: 'badge', label: '聽', area: 'readyBadge', seat: seat.seat, index: 0 },
       });
-      this.text(cx, cy + 1, '聽', { size: 28, weight: 900, align: 'center', color: '#ffffff' });
+      this.text(cx + 0.5, cy + 0.5 * scale, '聽', { size: B.glyph * scale, weight: 900, align: 'center', color: '#ffffff' });
     }
   }
 
@@ -1055,6 +1246,19 @@ class SceneBuilder {
   actionBar() {
     const mode = this.ui.promptMode;
     if (!mode || mode === 'none') return;
+    const firstItem = this.items.length;
+    const firstHit = this.hits.length;
+    this.actionBarItems(mode);
+    // 重播：提示列從右邊滑進來、打完牌往右滑出（影片 0.12 秒）；滑動中不能按
+    const offset = this.ui.promptOffset ?? 0;
+    if (offset > 0) {
+      for (const item of this.items.slice(firstItem)) item.shiftX = offset * L.WIDTH;
+      this.hits.splice(firstHit);
+    }
+  }
+
+  /** @param {string} mode */
+  actionBarItems(mode) {
     const A = L.ACTION_BAR;
     const B = THEME.buttons;
     this.push({ type: 'band', y: A.top, h: A.bottom - A.top });
@@ -1081,15 +1285,16 @@ class SceneBuilder {
 
   actionButtons() {
     const A = L.ACTION_BAR;
-    const req = this.obs.request;
+    // 滑出中的提示列是上一個請求的（重播給 promptKind），不是現在這個
+    const kind = this.ui.promptKind ?? this.obs.request?.kind;
     const b = this.ui.buttons ?? {};
     // 參考影片：補聽列（之後的回合）只剩補聽、補槓；第一次可以聽時聽的右邊多一段說明、五顆鈕往左擠
-    if (this.ui.readyStyle === 'lateReady' && req?.kind === 'turn' && !b.win) {
+    if (this.ui.readyStyle === 'lateReady' && kind === 'turn' && !b.win) {
       this.roundButton('ready', A.late.x.ready, A.late.labels.ready, Boolean(b.ready), B_ORANGE);
       this.roundButton('kong', A.late.x.kong, A.late.labels.kong, Boolean(b.kong), B_ORANGE);
       return;
     }
-    const hint = req?.kind === 'turn' && Boolean(b.ready) && !b.win;
+    const hint = kind === 'turn' && Boolean(b.ready) && !b.win;
     const xs = hint ? A.hintLayout.x : A.x;
     for (const name of A.order) {
       const key = /** @type {'chow'|'pong'|'kong'|'ready'|'win'} */ (name);
@@ -1099,9 +1304,10 @@ class SceneBuilder {
     if (hint) {
       const H = A.hintLayout.hint;
       this.text(H.x, H.y1, '喊聽牌可增加一台', { size: H.size, weight: 'bold', color: '#ffe066', stroke: 'rgba(0,0,0,0.55)', strokeWidth: 3 });
-      const x2 = this.text(H.x, H.y2, '但', { size: H.size, weight: 'bold', color: '#ffffff', stroke: 'rgba(0,0,0,0.55)', strokeWidth: 3 });
+      // 影片第二行也是黃字，只有「不可」是粉紅
+      const x2 = this.text(H.x, H.y2, '但', { size: H.size, weight: 'bold', color: '#ffe066', stroke: 'rgba(0,0,0,0.55)', strokeWidth: 3 });
       this.text(x2.x + H.size, H.y2, '不可', { size: H.size, weight: 'bold', color: '#ff8fa3', stroke: 'rgba(0,0,0,0.55)', strokeWidth: 3 });
-      this.text(x2.x + H.size * 3, H.y2, '換牌', { size: H.size, weight: 'bold', color: '#ffffff', stroke: 'rgba(0,0,0,0.55)', strokeWidth: 3 });
+      this.text(x2.x + H.size * 3, H.y2, '換牌', { size: H.size, weight: 'bold', color: '#ffe066', stroke: 'rgba(0,0,0,0.55)', strokeWidth: 3 });
     }
   }
 
@@ -1129,8 +1335,9 @@ class SceneBuilder {
       shadow: enabled ? { color: 'rgba(0,0,0,0.35)', blur: 8, x: 0, y: 3 } : { color: 'rgba(0,0,0,0.4)', blur: 6, x: 0, y: 2 },
       gt: { type: 'button', label, area: 'actionBar', seat: null, index: A.order.indexOf(name), enabled },
     });
-    this.text(cx, cy + 2, label, {
-      size: label.length > 1 ? 40 : 52, weight: 900, align: 'center', family: 'ui',
+    // 字的大小與高度量自影片：一個字 49×48、中心 y 490；兩個字 80×38、中心 y 489
+    this.text(cx, cy + (label.length > 1 ? 0 : 0.5), label, {
+      size: label.length > 1 ? 43 : 59, weight: 900, align: 'center', family: 'ui',
       color: enabled ? '#ffffff' : B.disabledText, stroke: enabled ? 'rgba(0,0,0,0.3)' : undefined, strokeWidth: 3,
     });
     if (enabled) this.hit({ shape: 'circle', cx, cy, r: A.radius }, { kind: 'button', button: name });

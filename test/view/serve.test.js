@@ -79,12 +79,56 @@ test('沒有指定參考圖時 /__overlay.png 是 404；預設根目錄是專案
   assert.equal(path.basename(ROOT), path.basename(path.resolve(import.meta.dirname, '..', '..')));
 });
 
+test('參考影片 /__video：分段讀取（拖時間軸）、HEAD、超出範圍 416；沒指定時 404', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'mahjong-video-'));
+  const video = path.join(dir, 'ref.mp4');
+  await writeFile(video, Buffer.from('0123456789'));
+  const server = createStaticServer({ root: dir, video });
+  const bare = createStaticServer({ root: dir });
+  const base = await listen(server);
+  const bareBase = await listen(bare);
+  t.after(async () => {
+    await close(server);
+    await close(bare);
+    await rm(dir, { recursive: true, force: true });
+  });
+  /** @param {Record<string, string>} [headers] @param {string} [method] */
+  const get = async (headers = {}, method = 'GET') => {
+    const res = await fetch(`${base}/__video`, { headers, method });
+    return { status: res.status, body: await res.text(), headers: res.headers };
+  };
+  const whole = await get();
+  assert.equal(whole.status, 200);
+  assert.equal(whole.body, '0123456789');
+  assert.equal(whole.headers.get('content-type'), 'video/mp4');
+  assert.equal(whole.headers.get('accept-ranges'), 'bytes');
+  const mid = await get({ Range: 'bytes=2-5' });
+  assert.equal(mid.status, 206);
+  assert.equal(mid.body, '2345');
+  assert.equal(mid.headers.get('content-range'), 'bytes 2-5/10');
+  assert.equal(mid.headers.get('content-length'), '4');
+  assert.equal((await get({ Range: 'bytes=7-' })).body, '789');
+  assert.equal((await get({ Range: 'bytes=-3' })).body, '789');
+  assert.equal((await get({ Range: 'bytes=8-99' })).body, '89');
+  const head = await get({ Range: 'bytes=0-0' }, 'HEAD');
+  assert.equal(head.status, 206);
+  assert.equal(head.body, '');
+  const over = await get({ Range: 'bytes=10-' });
+  assert.equal(over.status, 416);
+  assert.equal(over.headers.get('content-range'), 'bytes */10');
+  assert.equal((await get({ Range: 'items=1-2' })).status, 200);
+  const none = await fetch(`${bareBase}/__video`);
+  await none.text();
+  assert.equal(none.status, 404);
+});
+
 test('命令列參數', () => {
-  assert.deepEqual(parseArgs([]), { port: 8790, host: '127.0.0.1', overlay: null });
-  const o = parseArgs(['--port', '9000', '--host', '0.0.0.0', '--overlay', 'x.png']);
+  assert.deepEqual(parseArgs([]), { port: 8790, host: '127.0.0.1', overlay: null, video: null });
+  const o = parseArgs(['--port', '9000', '--host', '0.0.0.0', '--overlay', 'x.png', '--video', 'v.mp4']);
   assert.equal(o.port, 9000);
   assert.equal(o.host, '0.0.0.0');
   assert.equal(o.overlay, path.resolve('x.png'));
+  assert.equal(o.video, path.resolve('v.mp4'));
   assert.throws(() => parseArgs(['--port']), /缺少值/);
   assert.throws(() => parseArgs(['--port', 'abc']), /--port/);
   assert.throws(() => parseArgs(['--what']), /不認得/);

@@ -4,10 +4,12 @@
  * 零依賴的本機靜態伺服器：提供專案根目錄
  * （/ → index.html 單檔版，/dev.html → 直接載入 src/ 模組的開發版，/preview.html → 畫面預覽）。
  *
- *   node scripts/serve.js [--port 8790] [--host 127.0.0.1] [--overlay <png 絕對路徑>]
+ *   node scripts/serve.js [--port 8790] [--host 127.0.0.1] [--overlay <png 絕對路徑>] [--video <影片路徑>]
  *
  * --overlay 只供比例校準：把指定的圖片放在 /__overlay.png，預覽頁可半透明疊在畫面上比對。
- * 圖片直接從原路徑讀取，不會複製進專案。
+ * --video 只供比對：把參考影片放在 /__video（支援分段讀取，瀏覽器才能拖時間軸），
+ *   重播時可並排、疊圖，或逐秒打分（見 docs/compare.md）。
+ * 圖片與影片都直接從原路徑讀取，不會複製進專案。
  */
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
@@ -36,21 +38,24 @@ export const MIME = Object.freeze({
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
 });
 
 const OVERLAY_PATH = '/__overlay.png';
+const VIDEO_PATH = '/__video';
 
 /** @param {string} file */
 const mimeOf = (file) => MIME[/** @type {keyof typeof MIME} */ (path.extname(file).toLowerCase())] ?? 'application/octet-stream';
 
 /**
- * @param {{root?: string, overlay?: string|null}} [options]
+ * @param {{root?: string, overlay?: string|null, video?: string|null}} [options]
  * @returns {http.Server}
  */
-export function createStaticServer({ root = ROOT, overlay = null } = {}) {
+export function createStaticServer({ root = ROOT, overlay = null, video = null } = {}) {
   const base = path.resolve(root);
   return http.createServer((req, res) => {
-    serve(req, res, base, overlay).catch((err) => {
+    serve(req, res, base, { overlay, video }).catch((err) => {
       if (!res.headersSent) send(res, 500, `伺服器錯誤：${err instanceof Error ? err.message : String(err)}`);
       else res.destroy();
     });
@@ -61,9 +66,9 @@ export function createStaticServer({ root = ROOT, overlay = null } = {}) {
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  * @param {string} base
- * @param {string|null} overlay
+ * @param {{overlay: string|null, video: string|null}} extras
  */
-async function serve(req, res, base, overlay) {
+async function serve(req, res, base, { overlay, video }) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.setHeader('Allow', 'GET, HEAD');
     send(res, 405, '只支援 GET／HEAD');
@@ -86,6 +91,14 @@ async function serve(req, res, base, overlay) {
       return;
     }
     await sendFile(req, res, overlay);
+    return;
+  }
+  if (pathname === VIDEO_PATH) {
+    if (!video) {
+      send(res, 404, '沒有指定參考影片（啟動時加 --video <影片路徑>）');
+      return;
+    }
+    await sendFile(req, res, video);
     return;
   }
   if (pathname.endsWith('/')) pathname += 'index.html';
@@ -132,9 +145,17 @@ async function sendFile(req, res, file) {
     send(res, 404, '找不到檔案');
     return;
   }
-  res.statusCode = 200;
+  const range = parseRange(req.headers.range, info.size);
+  if (range === 'unsatisfiable') {
+    res.setHeader('Content-Range', `bytes */${info.size}`);
+    send(res, 416, '要求的範圍超出檔案');
+    return;
+  }
+  res.statusCode = range ? 206 : 200;
   res.setHeader('Content-Type', mimeOf(file));
-  res.setHeader('Content-Length', info.size);
+  res.setHeader('Content-Length', range ? range.end - range.start + 1 : info.size);
+  if (range) res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${info.size}`);
+  res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (req.method === 'HEAD') {
@@ -142,7 +163,7 @@ async function sendFile(req, res, file) {
     return;
   }
   await new Promise((resolve, reject) => {
-    const stream = createReadStream(file);
+    const stream = createReadStream(file, range ?? {});
     stream.on('error', reject);
     res.on('close', () => {
       stream.destroy();
@@ -150,6 +171,26 @@ async function sendFile(req, res, file) {
     });
     stream.pipe(res);
   });
+}
+
+/**
+ * 解析 Range 標頭（只支援單一段，影片拖時間軸夠用）：bytes=a-b、bytes=a-、bytes=-n。
+ * 沒有或看不懂時回傳 null（送整個檔案）；超出檔案回傳 'unsatisfiable'。
+ * @param {string|undefined} header @param {number} size
+ * @returns {{start: number, end: number}|null|'unsatisfiable'}
+ */
+export function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  if (m[1] === '') {
+    const n = Number(m[2]);
+    if (n === 0 || size === 0) return 'unsatisfiable';
+    return { start: Math.max(0, size - n), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  const end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  if (start >= size || end < start) return 'unsatisfiable';
+  return { start, end };
 }
 
 /**
@@ -166,7 +207,7 @@ function send(res, status, message) {
 
 /** @param {string[]} argv */
 export function parseArgs(argv) {
-  const options = { port: 8790, host: '127.0.0.1', overlay: /** @type {string|null} */ (null) };
+  const options = { port: 8790, host: '127.0.0.1', overlay: /** @type {string|null} */ (null), video: /** @type {string|null} */ (null) };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => {
@@ -177,8 +218,9 @@ export function parseArgs(argv) {
     if (arg === '--port') options.port = Number(value());
     else if (arg === '--host') options.host = value();
     else if (arg === '--overlay') options.overlay = path.resolve(value());
+    else if (arg === '--video') options.video = path.resolve(value());
     else if (arg === '--help' || arg === '-h') {
-      console.log('用法：node scripts/serve.js [--port 8790] [--host 127.0.0.1] [--overlay <png 絕對路徑>]');
+      console.log('用法：node scripts/serve.js [--port 8790] [--host 127.0.0.1] [--overlay <png 絕對路徑>] [--video <影片路徑>]');
       process.exit(0);
     } else throw new Error(`不認得的參數：${arg}`);
   }
@@ -194,7 +236,7 @@ function main() {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
-  const server = createStaticServer({ overlay: options.overlay });
+  const server = createStaticServer({ overlay: options.overlay, video: options.video });
   server.on('error', (err) => {
     const code = /** @type {NodeJS.ErrnoException} */ (err).code;
     console.error(code === 'EADDRINUSE' ? `連接埠 ${options.port} 已被占用，改用 --port 指定其他連接埠` : `伺服器錯誤：${err.message}`);
@@ -208,6 +250,7 @@ function main() {
     console.log(`開發版（直接載入 src/ 模組，改程式後重新整理即可）：http://${host}:${port}/dev.html`);
     console.log(`畫面預覽：http://${host}:${port}/preview.html`);
     if (options.overlay) console.log(`參考圖：${options.overlay} → /__overlay.png（只供校準）`);
+    if (options.video) console.log(`參考影片：${options.video} → /__video（只供比對）`);
   });
   const stop = () => {
     server.close(() => process.exit(0));

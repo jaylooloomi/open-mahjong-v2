@@ -6,14 +6,15 @@
  * 牌局部分：引擎照劇本走（core/script.js），每一批動作後記下觀察狀態（以你的座位觀看）。
  * 介面部分由劇本的時間算出：
  *   - 出牌倒數：每一回合從摸牌（或吃碰槓）那一刻起算，四家都有；你有提示列時改成正中的鬧鐘
- *   - 出牌放大圈：打出後短暫出現在出牌那家旁邊；輪到你決定要不要吃碰時一直留著
- *   - 你的提示列：用 HumanController 算按鈕（跟真的打牌同一套），劇本寫了「取消」就收起
+ *   - 出牌放大圈：從出牌處飛到出牌那家旁邊、停一下、再飛回牌河；輪到你決定要不要吃碰時一直留著
+ *   - 你出牌：先把那張牌從手牌拖出來（手牌留空位），放開才打出，手牌再合攏、摸到的牌插進去
+ *   - 你的提示列：用 HumanController 算按鈕（跟真的打牌同一套），從右邊滑進來，打牌、放棄或取消後往右滑出
  *   - 吃碰槓聽的金字、自摸動畫、結算面板、全開看牌：依時間分段
  */
 import { HandEngine } from '../core/engine.js';
 import { Match } from '../core/match.js';
 import { createRules } from '../core/rules.js';
-import { ScriptCursor, cancelTimes, scriptMatchOptions } from '../core/script.js';
+import { ScriptCursor, cancelTimes, scriptMatchOptions, snapToFrame } from '../core/script.js';
 import { kindFromLabel, kindOf } from '../core/tiles.js';
 import { wallStacks } from '../core/wall.js';
 import { HumanController, idleHumanUi } from './human.js';
@@ -27,14 +28,57 @@ import { HumanController, idleHumanUi } from './human.js';
 /** 影片量到的節奏（秒） */
 export const REPLAY_TIMING = Object.freeze({
   turnSeconds: 5,        // 四家出牌倒數
-  popSeconds: 0.3,       // 出牌放大圈停留
-  tapLead: 0.1,          // 你點了要打的牌：出牌前約 0.1 秒手牌就先變灰（影片 29.2、45.85）
-  calloutSeconds: 1.3,   // 吃碰槓聽的金字
-  winGrab: 0.3,          // 自摸：按下後的綠光（影片 97.7–98.0）
+  /**
+   * 倒數的第一秒比較長：影片多數在倒數出現後第 62 格才從 5 變 4（26 個回合逐格量，60–64 格都有，62 格最多），
+   * 之後大約每 59.7 格翻一次；跟這個不一樣的回合，劇本 clocks 寫影片量到的第一次翻頁時間。
+   */
+  firstTick: 61.5 / 59.711,
+  /**
+   * 出牌放大圈（26 次出牌逐格量，每次都一樣）：倒數消失那一格出現在出牌處（縮成 0.6）停一格，
+   * 再 0.1 秒直線飛到放大圈位置、放大到全尺寸；打出後第 20 格（0.335 秒）是最後一格全尺寸，
+   * 之後 6 格（0.1 秒）飛回牌河並縮小，第 7 格（0.117 秒）放大圈消失、牌落進牌河、指標出現
+   * （影片有六次早一兩格起飛，劇本那一步用 out 寫實際時間）。
+   * 輪到你決定吃碰時一直停著；你放棄之後等下一家摸牌才飛回牌河（影片 96.44 放棄、96.62 摸牌、96.64 起飛）。
+   */
+  popAppear: 0.017,
+  popFlyIn: 0.1,
+  popHold: 0.335,
+  // 影片飛回牌河剛好 6 格：你打南 60.06 逐格走了 0.18/0.335/0.49/0.66/0.82/1.0（第 3612 格到定位、下一格落進牌河）；
+  // 左家二萬 35.0 第 3 格走了 48%（寬 52.5、中心 x 331.6）
+  popFlyOut: 0.1,
+  popLand: 0.117,
+  /**
+   * 你出牌是把牌從手牌拖出來放開（六次逐格量）：拿起後牌停在原位上方 0.05 秒，再 0.1 秒移到放開的地方；
+   * 手牌留下空位，兩邊 0.1 秒內往外讓開。放開後 0.034–0.117 秒手牌合攏，摸到的那張 0.04 秒時離開、0.13 秒插進去。
+   */
+  dragHold: 0.05,
+  dragMove: 0.1,
+  gapSpread: 0.1,
+  closeFrom: 0.034,
+  closeTo: 0.117,
+  insertFrom: 0.04,
+  insertTo: 0.13,
+  /**
+   * 提示列：0.117 秒從右邊滑進來；打牌後 0.03 秒起 0.12 秒往右滑出（影片 43.47–43.63、45.88–45.99）。
+   * 放棄吃碰是當格就滑（影片 96.44 放棄：第 5759.2 格起每格約 150 px），中間的鬧鐘不是馬上消失，
+   * 而是 0.012 秒後起 0.19 秒內淡掉、留在桌面正中（第 5760–5768 格逐格量顏色）。
+   */
+  bandIn: 0.117,
+  bandOutDelay: 0.03,
+  bandOut: 0.12,
+  passTimerFadeFrom: 0.012,
+  passTimerFade: 0.19,
+  calloutDelay: 0.03,    // 吃碰槓聽的大字：喊的那一刻後 0.03 秒出現（影片碰 44.78→44.81、61.69→61.72）
+  calloutSeconds: 1.0,   // 出現 1 秒（影片碰 44.81–45.80、61.72–62.74）
+  /** 補花的粉紅大字（打牌中摸到花）：摸牌那一格起算，第 56 格（0.938 秒）消失（影片上家 91.39 → 92.33） */
+  flowerCalloutSeconds: 0.93,
+  winGrab: 0.28,         // 自摸：按下（倒數消失 97.72）後的綠光，到 98.0 大字出現
   winText: 1.6,          // 自摸：「自摸」大字與拿牌（98.0–99.6）
   winPush: 0.6,          // 自摸：推倒整排牌（99.6–100.2）
   winCutIn: 2.55,        // 自摸：橫幅過場（100.2–102.75，101.3 白光一閃後贏家人物出現）
   settlementSeconds: 2.55,// 結算面板（102.75–105.3，之後全開看牌）
+  /** 別家的手牌在自摸後還蓋著，按下後第 56 格（0.938 秒，影片 98.66）三家一起翻開 */
+  winRevealHands: 0.938,
 });
 
 /**
@@ -73,7 +117,54 @@ export function winPhase(age) {
  * @property {number} at
  * @property {Observation} obs
  * @property {GameEvent[]} events
+ * @property {import('../core/script.js').ScriptStep[]} [steps]  造成這一批事件的劇本步驟
  */
+
+/**
+ * 一張捨牌的放大圈從出現到落進牌河（或被吃碰拿走）。
+ * @typedef {Object} PopLife
+ * @property {number} at       打出（放大圈出現）
+ * @property {[number, number]|null} from  出現的位置
+ * @property {number} outAt    開始飛回牌河
+ * @property {number} endAt    落進牌河（或被拿走）
+ * @property {boolean} claimed 被吃碰槓胡拿走（不飛回牌河）
+ * @property {number|null} pick  你從手牌拖起這張牌的時間
+ * @property {number} hold  拖起後停在原位上方的秒數
+ * @property {number} move  移到放開位置的秒數
+ */
+
+/**
+ * 某個快照時你的提示列。
+ * @typedef {Object} PromptState
+ * @property {boolean} shown  有沒有顯示提示列（吃碰槓聽胡或吃槓的選項）
+ * @property {UiState['promptMode']} promptMode
+ * @property {UiState['buttons']} buttons
+ * @property {number[]} selectableTiles
+ * @property {'ready'|'lateReady'} readyStyle
+ * @property {string|null} kind  那時的請求種類（turn、claim……）
+ */
+
+/** @param {number} v */
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+/** 會出大字的事件：吃碰槓聽是金字（聽是藍字），補花是粉紅字 */
+const CALLOUT_EVENTS = new Set(['pong', 'chow', 'kong', 'concealedKong', 'addedKong', 'ready', 'flower']);
+
+/**
+ * 別家的暗手蓋回背面（自摸之後、翻開之前；張數不變，畫面照樣畫牌背）。
+ * @param {Observation} obs @param {number} viewer
+ * @returns {Observation}
+ */
+function coverOthers(obs, viewer) {
+  return {
+    ...obs,
+    seats: obs.seats.map((s) => (s.seat === viewer ? s : {
+      ...s,
+      hand: null,
+      drawn: null,
+      melds: s.melds.map((m) => (m.kong === 'concealed' ? { ...m, tiles: m.tiles.map(() => null) } : m)),
+    })),
+  };
+}
 
 /** 不會自己走的時鐘：HumanController 只用來算按鈕，計時由重播依時間算 */
 const frozenClock = Object.freeze({
@@ -109,6 +200,8 @@ export class ReplayModel {
     this.sorted = null;
     /** @type {Map<number, Observation>} 第 k 輪配牌後的桌面 */
     this.dealt = new Map();
+    /** @type {Map<number, PromptState>} 每個快照你的提示列（算過就記住） */
+    this.prompts = new Map();
     this.build();
   }
 
@@ -143,9 +236,17 @@ export class ReplayModel {
       const at = Math.max(...resolved.map((r) => r.at));
       const events = hand.drainEvents();
       if (events.some((e) => e.type === 'win')) this.winAt = at;
-      this.snapshots.push({ at, obs: match.observe(this.viewer), events });
+      const steps = resolved.flatMap((r) => (r.step ? [r.step] : []));
+      this.snapshots.push({ at, obs: match.observe(this.viewer), events, steps });
     }
     this.match = match;
+    /** @type {Map<number, PopLife>} 每張捨牌（事件序號）的放大圈 */
+    this.pops = this.popLives();
+    /** @type {Map<number, number>} 每家宣告聽牌的時間（聽牌圓章的彈出與跳動從這裡算） */
+    this.readyAt = new Map();
+    for (const s of this.snapshots) {
+      for (const e of s.events) if (e.type === 'ready' && e.seat != null && !this.readyAt.has(e.seat)) this.readyAt.set(e.seat, s.at);
+    }
     const w = this.snapshots[this.snapshots.length - 1].obs.wall;
     if (w && w.head != null && w.tail != null && w.breakSeat != null && w.breakStack != null) {
       const tiles = hand.wall.tiles;
@@ -174,58 +275,88 @@ export class ReplayModel {
   frameAt(t) {
     const i = this.indexAt(t);
     if (i < 0) return this.introFrame(t);
+    const T = REPLAY_TIMING;
     const snap = this.snapshots[i];
     const obs = snap.obs;
     const phase = this.winAt !== null && t >= this.winAt ? winPhase(t - this.winAt) : null;
     const ui = this.baseUi(t, { stage: phase ? phase.stage : 'play' });
+    const playing = ui.stage === 'play';
 
     // 回合起點：這一批動作讓某家進入出牌回合
     const turnStart = this.turnStartOf(i);
-    const human = obs.request && obs.request.seat === this.viewer ? obs.request : null;
+    const asked = obs.request && obs.request.seat === this.viewer ? obs.request : null;
+    // 影片偶爾晚一兩格才出現你的提示（劇本 prompts 寫實際出現的時間）：之前照別家回合畫，沒有提示、倒數與變暗
+    const promptAt = asked ? this.promptStart(snap.at) : snap.at;
+    const human = asked && t >= promptAt ? asked : null;
 
-    if (human && ui.stage === 'play') {
-      const controller = new HumanController({ seat: this.viewer, clock: frozenClock, turnSeconds: 0, claimSeconds: 0 });
-      controller.begin(obs, human, () => {});
+    let prompted = false;
+    if (human && playing) {
       const cancelled = this.cancels.some((c) => c >= snap.at && c <= t);
-      if (cancelled) controller.handleHit({ kind: 'button', button: 'cancel' });
-      const h = controller.ui;
-      ui.promptMode = h.promptMode;
-      ui.buttons = { ...h.buttons };
-      ui.selectableTiles = h.selectableTiles.slice();
-      ui.readyStyle = this.readyStyleAt(snap.at);
-      const left = this.secondsLeft(t, snap.at);
+      const p = this.promptOf(i, cancelled);
+      Object.assign(ui, { promptMode: p.promptMode, buttons: { ...p.buttons }, selectableTiles: p.selectableTiles.slice(), readyStyle: p.readyStyle });
+      prompted = p.shown;
+      // 提示列從右邊滑進來（接著上一個提示列換內容的不再滑）
+      if (prompted && !this.promptOf(i - 1).shown) ui.promptOffset = 1 - clamp01((t - promptAt) / T.bandIn);
+      const left = this.secondsLeft(t, promptAt);
       if (left > 0) ui.timer = { seat: this.viewer, seconds: left };
       ui.turnTimer = left > 0 ? { seat: this.viewer, seconds: left } : null;
-    } else if (obs.phase === 'turn' && ui.stage === 'play' && turnStart !== null) {
+    } else if (obs.phase === 'turn' && playing && turnStart !== null) {
       const left = this.secondsLeft(t, turnStart);
       ui.turnTimer = left > 0 ? { seat: obs.turnSeat, seconds: left } : null;
     }
-
-    // 你放棄吃碰之後、摸牌之前，手牌維持亮的（影片 96.5）
+    // 打牌、放棄之後，上一個提示列往右滑出（放棄是當格就滑）
     const prev = i > 0 ? this.snapshots[i - 1].obs.request : null;
-    if (snap.events.length === 0 && prev && prev.seat === this.viewer && prev.kind !== 'turn') ui.handIdle = false;
-
-    // 你點了要打的牌：出牌前一刻手牌先變灰
-    const next = this.snapshots[i + 1];
-    if (next && ui.stage === 'play' && next.at - t <= REPLAY_TIMING.tapLead && next.events.some((e) => e.type === 'discard' && e.seat === this.viewer)) {
-      ui.handIdle = true;
+    const passed = snap.events.length === 0 && prev != null && prev.seat === this.viewer && prev.kind !== 'turn';
+    const before = this.promptOf(i - 1);
+    const outAge = t - snap.at - (passed ? 0 : T.bandOutDelay);
+    if (!prompted && playing && before.shown && outAge < T.bandOut) {
+      Object.assign(ui, { promptMode: before.promptMode, buttons: { ...before.buttons }, readyStyle: before.readyStyle, promptKind: before.kind });
+      ui.promptOffset = clamp01(outAge / T.bandOut);
+    }
+    // 放棄之後，桌面正中的鬧鐘停在當時的秒數淡掉
+    if (passed && playing && !prompted) {
+      const fade = (t - snap.at - T.passTimerFadeFrom) / T.passTimerFade;
+      const left = this.secondsLeft(snap.at, this.promptStart(this.snapshots[i - 1].at));
+      if (fade < 1 && left > 0) ui.timer = { seat: this.viewer, seconds: left, fade: clamp01(fade) };
     }
 
-    // 出牌放大圈
+    // 你放棄吃碰之後、摸牌之前，手牌維持亮的（影片 96.5）
+    if (passed) ui.handIdle = false;
+
+    if (playing) this.handMotionAt(ui, i, t);
+
+    // 出牌放大圈；落進牌河之後最新那張的指標開始上下跳
     const lastDiscard = this.lastEvent(i, (e) => e.type === 'discard');
-    if (lastDiscard && ui.stage === 'play') {
-      const { event, at } = lastDiscard;
-      const claimPrompt = human && human.kind !== 'turn';
-      if (claimPrompt || t - at < REPLAY_TIMING.popSeconds) {
-        ui.discardPop = { seat: /** @type {number} */ (event.seat), tile: /** @type {number} */ (event.tile), age: t - at };
+    const life = lastDiscard ? this.pops.get(lastDiscard.event.seq) : undefined;
+    if (lastDiscard && life && playing) {
+      const { event } = lastDiscard;
+      if (t < life.endAt) {
+        const age = t - life.at;
+        ui.discardPop = {
+          seat: /** @type {number} */ (event.seat), tile: /** @type {number} */ (event.tile), age, from: life.from,
+          flyIn: clamp01((age - T.popAppear) / T.popFlyIn),
+          flyOut: !life.claimed && t >= life.outAt ? clamp01((t - life.outAt) / T.popFlyOut) : null,
+        };
+      } else if (!life.claimed) {
+        ui.pointerAge = t - life.endAt;
       }
     }
 
-    // 吃碰槓聽的金字
-    const callout = this.lastEvent(i, (e) => ['pong', 'chow', 'kong', 'concealedKong', 'addedKong', 'ready'].includes(e.type));
-    if (callout && t - callout.at < REPLAY_TIMING.calloutSeconds && ui.stage === 'play') {
-      ui.callout = { seat: /** @type {number} */ (callout.event.seat), kind: callout.event.type, age: t - callout.at };
+    // 吃碰槓聽的金字；打牌中摸到花是粉紅的「補花」（開場配牌那一批的補花沒有）
+    const callout = this.lastEvent(i, (e) => CALLOUT_EVENTS.has(e.type), 1);
+    if (callout && playing) {
+      const flower = callout.event.type === 'flower';
+      const age = t - callout.at - (flower ? 0 : T.calloutDelay);
+      if (age >= 0 && age < (flower ? T.flowerCalloutSeconds : T.calloutSeconds)) {
+        ui.callout = { seat: /** @type {number} */ (callout.event.seat), kind: callout.event.type, age };
+      }
     }
+
+    // 聽牌圓章：各家宣告後過了幾秒
+    /** @type {Record<number, number>} */
+    const readyAges = {};
+    for (const [seat, at] of this.readyAt) if (t >= at) readyAges[seat] = t - at;
+    if (Object.keys(readyAges).length) ui.readyAges = readyAges;
 
     // 貼圖
     const stickers = this.stickersAt(t);
@@ -237,7 +368,106 @@ export class ReplayModel {
       if (phase.stage === 'settlement') ui.settlement = { result: obs.result, countdown: null };
       if (phase.stage === 'reveal') ui.revealWall = this.revealWall;
     }
-    return { observation: obs, ui };
+    // 別家的手牌到翻開那一刻之前維持背面
+    const covered = phase && obs.result && t - /** @type {number} */ (this.winAt) < T.winRevealHands;
+    const shown = asked && !human ? { ...obs, request: null } : obs;
+    return { observation: covered ? coverOthers(shown, this.viewer) : shown, ui };
+  }
+
+  /**
+   * 第 i 個快照時你的提示列（跟真的打牌同一套 HumanController 算按鈕）。cancelled：按了取消之後。
+   * @private @param {number} i @param {boolean} [cancelled]
+   * @returns {PromptState}
+   */
+  promptOf(i, cancelled = false) {
+    const key = cancelled ? -2 - i : i;
+    const hit = this.prompts.get(key);
+    if (hit) return hit;
+    const snap = this.snapshots[i];
+    const req = snap?.obs.request;
+    const h = idleHumanUi();
+    /** @type {PromptState} */
+    let out = { shown: false, promptMode: 'none', buttons: { ...h.buttons }, selectableTiles: [], readyStyle: 'ready', kind: null };
+    if (snap && req && req.seat === this.viewer && !(this.winAt !== null && snap.at >= this.winAt)) {
+      const controller = new HumanController({ seat: this.viewer, clock: frozenClock, turnSeconds: 0, claimSeconds: 0 });
+      controller.begin(snap.obs, req, () => {});
+      if (cancelled) controller.handleHit({ kind: 'button', button: 'cancel' });
+      const u = controller.ui;
+      out = {
+        shown: u.promptMode === 'main' || u.promptMode === 'variants', promptMode: u.promptMode, buttons: { ...u.buttons },
+        selectableTiles: u.selectableTiles.slice(), readyStyle: this.readyStyleAt(snap.at), kind: req.kind,
+      };
+    }
+    this.prompts.set(key, out);
+    return out;
+  }
+
+  /**
+   * 你出牌的手牌動畫：拖起那張（手牌留空位、兩邊讓開，牌移到放開的地方）→ 放開後手牌合攏、摸到的那張插進去。
+   * @private @param {UiState & Record<string, any>} ui @param {number} i @param {number} t
+   */
+  handMotionAt(ui, i, t) {
+    const T = REPLAY_TIMING;
+    // 拖著：下一批事件是你打牌，而且已經過了拿起的時間
+    const next = this.snapshots[i + 1];
+    const mine = next?.events.find((e) => e.type === 'discard' && e.seat === this.viewer);
+    const coming = mine ? this.pops.get(mine.seq) : undefined;
+    if (mine && coming && coming.pick != null && t >= coming.pick) {
+      const age = t - coming.pick;
+      const tile = /** @type {number} */ (mine.tile);
+      ui.handMotion = { lifted: tile, spread: clamp01(age / T.gapSpread) };
+      if (coming.from) ui.drag = { tile, move: clamp01((age - coming.hold) / coming.move), to: coming.from };
+      return;
+    }
+    // 剛放開：手牌從留空位的樣子合攏，摸到的那張離開原位、再插進去
+    const snap = this.snapshots[i];
+    const done = snap.events.find((e) => e.type === 'discard' && e.seat === this.viewer);
+    const age = t - snap.at;
+    if (!done || i === 0 || age >= T.insertTo) return;
+    const before = this.snapshots[i - 1].obs.seats[this.viewer];
+    if (!Array.isArray(before.hand)) return;
+    ui.handMotion = {
+      closing: clamp01((age - T.closeFrom) / (T.closeTo - T.closeFrom)),
+      prevMain: before.hand.slice(), prevExtra: before.drawn ?? null, removed: /** @type {number} */ (done.tile),
+      drawnHidden: age >= T.insertFrom,
+    };
+  }
+
+  /**
+   * 每張捨牌的放大圈從出現到落進牌河。還沒落進牌河就被吃碰拿走的，拿走的那一刻消失。
+   * @private @returns {Map<number, PopLife>}
+   */
+  popLives() {
+    const T = REPLAY_TIMING;
+    const claims = new Set(['pong', 'chow', 'kong', 'win']);
+    /** @type {Map<number, PopLife>} */
+    const out = new Map();
+    this.snapshots.forEach((snap, j) => {
+      for (const e of snap.events) {
+        if (e.type !== 'discard') continue;
+        const step = snap.steps?.find((s) => (s.verb === 'discard' || s.verb === 'discardReady') && s.seat === e.seat);
+        const at = snap.at;
+        let outAt = step?.motion?.out ?? at + T.popHold;
+        const req = snap.obs.request;
+        if (req && req.seat === this.viewer && req.kind !== 'turn' && req.kind !== 'draw') {
+          // 輪到你決定吃碰：一直停著；放棄的話等下一家摸牌才飛回牌河
+          const drawn = this.snapshots.slice(j + 1).find((s) => s.events.some((ev) => ev.type === 'draw'));
+          outAt = Math.max(outAt, drawn ? drawn.at : Infinity);
+        }
+        let endAt = outAt + T.popLand;
+        let claimed = false;
+        const after = this.snapshots[j + 1];
+        if (after && after.at < endAt && after.events.some((ev) => claims.has(ev.type))) {
+          endAt = after.at;
+          claimed = true;
+        }
+        out.set(/** @type {number} */ (e.seq), {
+          at, from: step?.motion?.from ?? null, outAt, endAt, claimed, pick: step?.motion?.pick ?? null,
+          hold: step?.motion?.hold ?? T.dragHold, move: step?.motion?.move ?? T.dragMove,
+        });
+      }
+    });
+    return out;
   }
 
   /**
@@ -291,9 +521,24 @@ export class ReplayModel {
     return null;
   }
 
-  /** @private @param {number} t @param {number} start */
+  /**
+   * 倒數剩幾秒：回合從 start 開始，第一次翻頁在 firstTickOf(start) 秒後，之後每秒一次。
+   * @private @param {number} t @param {number} start
+   */
   secondsLeft(t, start) {
-    return this.turnSeconds - Math.floor(Math.max(0, t - start));
+    const age = t - start;
+    const first = this.firstTickOf(start);
+    return this.turnSeconds - (age < first ? 0 : 1 + Math.floor(age - first));
+  }
+
+  /**
+   * 這一回合倒數第一次翻頁在開始後幾秒：劇本 clocks（[回合開始, 第一次翻頁]，影片逐回合量的）有寫就照寫。
+   * @private @param {number} start
+   */
+  firstTickOf(start) {
+    const clocks = /** @type {Array<[number, number]>|undefined} */ (this.script.clocks);
+    const hit = clocks?.find(([at]) => Math.abs(at - start) < 0.05);
+    return hit ? hit[1] - start : REPLAY_TIMING.firstTick;
   }
 
   /**
@@ -313,6 +558,16 @@ export class ReplayModel {
   }
 
   /**
+   * 你的提示在第幾秒出現：劇本 prompts 寫的時間比這一批事件晚就照寫（影片 43.469 上家打牌，第 2 格後才出現碰的提示）。
+   * @param {number} at
+   */
+  promptStart(at) {
+    const prompts = /** @type {Array<[number, string, string]>|undefined} */ (this.script.prompts);
+    const hit = prompts?.find(([pt]) => Math.abs(pt - at) < 0.35);
+    return hit ? Math.max(at, snapToFrame(this.script, hit[0])) : at;
+  }
+
+  /**
    * 你的「聽」提示列樣式：劇本有寫就照寫（影片前兩次是吃碰槓聽胡列、之後是補聽／補槓列）。
    * @private @param {number} at
    */
@@ -323,11 +578,11 @@ export class ReplayModel {
   }
 
   /**
-   * 第 i 個快照以前（含）最後一個符合條件的事件。
-   * @private @param {number} i @param {(e: GameEvent) => boolean} test
+   * 第 i 個快照以前（含）最後一個符合條件的事件（只看第 from 個快照以後的）。
+   * @private @param {number} i @param {(e: GameEvent) => boolean} test @param {number} [from]
    */
-  lastEvent(i, test) {
-    for (let j = i; j >= 0; j--) {
+  lastEvent(i, test, from = 0) {
+    for (let j = i; j >= from; j--) {
       const events = this.snapshots[j].events;
       for (let k = events.length - 1; k >= 0; k--) if (test(events[k])) return { event: events[k], at: this.snapshots[j].at };
     }

@@ -5,9 +5,11 @@
  * 劇本內容（見 src/core/scripts/）：
  *   - 座位資料、固定門風、莊家、圈風、開門骰子
  *   - 配牌（依發牌順序）、從牌頭依序摸到的牌、從牌尾依序補到的牌 → buildWall 排出整副牌牆
- *   - 時間軸 steps：[秒, 座位, 動作, 參數]
+ *   - 時間軸 steps：[秒, 座位, 動作, 參數, 動畫]
  *       draw          摸牌（參數 = 預期摸到的牌，補花時依序列出，例如 'f2 f3 3p'）
  *       discard       打牌（參數 = 牌）；discardReady 打牌並宣告聽牌
+ *                     動畫（只影響畫面）：from 出牌放大圈出現的位置、pick 你把那張牌從手牌拖起來的時間、
+ *                     out 放大圈開始飛回牌河的時間（沒寫就是打出後固定那麼久）
  *       pong / kong / chow（參數 = 順子最小那張）/ ron / pass   對別人打出的牌
  *       tsumo / concealedKong / addedKong（參數 = 牌）
  *       cancel        只影響畫面：玩家按「取消」收起提示列（之後再出牌）
@@ -27,12 +29,24 @@ const CLAIM_VERBS = new Set(['pong', 'chow', 'kong', 'ron', 'pass']);
 const TURN_VERBS = new Set(['discard', 'discardReady', 'tsumo', 'concealedKong', 'addedKong']);
 
 /**
+ * 打牌的畫面動畫（量自參考影片；引擎用不到）。
+ * @typedef {Object} StepMotion
+ * @property {[number, number]} [from]  出牌放大圈出現的位置（別家：牌架上那張牌；你：拖著的牌放開的地方）
+ * @property {number} [pick]            你把那張牌從手牌拖起來的時間（之後到打出前，手牌留一個空位）
+ * @property {number} [hold]            拖起後停在原位上方的秒數（影片是真的用滑鼠拖，每次不太一樣；預設 0.05）
+ * @property {number} [move]            從原位上方移到放開位置的秒數（預設 0.1）
+ * @property {number} [out]             放大圈開始飛回牌河的時間（影片少數幾次比平常早；可以寫到兩格之間）
+ * @property {number} [copy]            手上同種牌有好幾張時打第幾張（由左數、從 0 起；預設摸到的那張，沒有就最左邊那張）
+ */
+
+/**
  * @typedef {Object} ScriptStep
  * @property {number} t        影片時間（秒）
  * @property {number} seat
  * @property {string} verb
  * @property {string} arg
  * @property {number} index    在時間軸的序號
+ * @property {StepMotion} [motion]
  */
 
 /**
@@ -48,8 +62,20 @@ const TURN_VERBS = new Set(['discard', 'discardReady', 'tsumo', 'concealedKong',
  * @property {Record<string, unknown>} [rules]
  * @property {Array<{name:string}>} players
  * @property {number} dealAt
- * @property {Array<[number, number, string, string?]>} steps
+ * @property {Array<[number, number, string, string?, StepMotion?]>} steps
+ * @property {number} [fps]  參考影片的格率：時間軸的秒數（含 pick）對齊到最近的一格開始（第 k 格 = k / fps 秒）；
+ *   out 不對齊：放大圈飛回是照時間走的動畫，起飛常落在兩格之間（上家 34.619 的二萬在第 2086.1 格起飛）
  */
+
+/**
+ * 劇本的秒數對齊到影片最近的一格開始（沒有 fps 就不動）。
+ * 逐格量的時間有幾毫秒的誤差；對齊之後，第 k 格畫面的狀態就是第 k 格開始那一刻的狀態。
+ * @param {{fps?: number}} script @param {number} t
+ */
+export function snapToFrame(script, t) {
+  const fps = script.fps;
+  return fps ? Math.round(t * fps) / fps : t;
+}
 
 /**
  * 時間軸整理成物件並檢查格式。
@@ -57,14 +83,23 @@ const TURN_VERBS = new Set(['discard', 'discardReady', 'tsumo', 'concealedKong',
  * @returns {ScriptStep[]}
  */
 export function scriptSteps(script) {
+  const snap = (/** @type {number} */ v) => snapToFrame(script, v);
   let last = -Infinity;
-  return script.steps.map(([t, seat, verb, arg = ''], index) => {
-    if (!(t >= last)) throw new RangeError(`劇本第 ${index} 步時間倒退：${t}`);
+  return script.steps.map(([raw, seat, verb, arg = '', rawMotion], index) => {
+    const t = snap(raw);
+    if (!(t >= last)) throw new RangeError(`劇本第 ${index} 步時間倒退：${raw}`);
     last = t;
     if (!Number.isInteger(seat) || seat < 0 || seat > 3) throw new RangeError(`劇本第 ${index} 步座位錯誤`);
     if (verb !== 'cancel' && !ENGINE_VERBS.includes(verb)) throw new RangeError(`劇本第 ${index} 步動作未知：${verb}`);
     if (arg) parseKinds(arg);
-    return { t, seat, verb, arg, index };
+    /** @type {StepMotion|undefined} */
+    const motion = rawMotion && {
+      ...rawMotion,
+      ...(rawMotion.pick !== undefined ? { pick: snap(rawMotion.pick) } : {}),
+    };
+    if (motion && (motion.pick !== undefined && !(motion.pick < t))) throw new RangeError(`劇本第 ${index} 步拖牌時間要在打出之前`);
+    if (motion && (motion.out !== undefined && !(motion.out > t))) throw new RangeError(`劇本第 ${index} 步放大圈飛回的時間要在打出之後`);
+    return motion ? { t, seat, verb, arg, index, motion } : { t, seat, verb, arg, index };
   });
 }
 
@@ -105,6 +140,9 @@ export function stepAction(step, req, drawn = null) {
       const ready = step.verb === 'discardReady';
       const legal = options.filter((o) => o.type === 'discard' && kindOf(o.tile) === kind && !!o.ready === ready);
       if (!legal.length) throw fail();
+      // 選項照手牌由左到右的順序（同種牌依編號），摸到的那張在最後
+      const copy = step.motion?.copy;
+      if (copy !== undefined) return legal[copy] ?? (() => { throw fail(); })();
       return legal.find((o) => /** @type {{tile:number}} */ (o).tile === drawn) ?? legal[0];
     }
     case 'chow': {

@@ -29,8 +29,11 @@ import { INTRO } from '../view/intro-scenes.js';
  */
 
 export const AUDIO_TIMING = Object.freeze({
-  /** 報牌：出牌後 0.45 秒開口（語音合成約再晚 0.1–0.2 秒出聲，合起來接近影片量到的中位數 0.61 秒） */
-  voiceDelay: 0.45,
+  /**
+   * 報牌：牌落桌（喀一聲）後 0.1 秒開口。影片 25 次出牌的平均：喀聲在倒數消失後 0.435 秒（放大圈飛回牌河落下），
+   * 報牌在 0.68 秒；語音合成約再晚 0.1–0.2 秒出聲，合起來接近影片的間隔 0.245 秒。
+   */
+  voiceDelay: 0.1,
   /** 吃碰槓的喊聲：金字出現後 0.2 秒（影片碰 44.8→45.0、61.7→62.0，槓 30.7→31.1） */
   callDelay: 0.2,
   /**
@@ -38,8 +41,12 @@ export const AUDIO_TIMING = Object.freeze({
    * 輪到你、出現要不要聽或胡的提示列時，提示鈴跟「叮」同時響（影片 45.11、58.95、96.95）。
    */
   dingDelay: 0.32,
-  /** 別人打牌後你可以吃碰胡：牌落桌後 0.29 秒響提示鈴（影片 43.5 → 43.83、95.2 → 95.45） */
-  alertDelay: 0.29,
+  /** 別人打牌後你可以吃碰胡：出牌（倒數消失）後 0.35 秒響提示鈴（影片 43.469 → 43.83、95.119 → 95.45） */
+  alertDelay: 0.35,
+  /** 重播：放大圈起飛後 0.1 秒喀一聲（量自影片的聲音包絡，不跟著畫面的飛行時間變） */
+  clickAfterOut: 0.1,
+  /** 重播：放大圈停 0.335 秒、起飛後 0.1 秒喀一聲（影片 25 次出牌平均 0.435 秒） */
+  replayLanding: REPLAY_TIMING.popHold + 0.1,
   /** 一般牌局的飛牌約 0.18 秒（先快後慢），牌落桌時才喀一聲 */
   liveLanding: 0.15,
   /** 自摸：大字出現後 0.05 秒喊「自摸」（語音合成再晚約 0.15 秒出聲，對上影片 98.2 秒開口） */
@@ -119,7 +126,8 @@ export function eventCues(events, { viewer = 0, landing = 0, win = true } = {}) 
       case 'discard':
         cues.push({ at: landing, sound: 'discard', seat, pan });
         if (data.ready) {
-          cues.push({ at: landing, sound: 'ready', seat, pan }, { at: landing + T.callDelay, voice: CALL_WORDS.ready, seat, pan });
+          // 聽的大字跟出牌同時出現：鈴聲與喊「聽」跟著大字，報牌等喊完
+          cues.push({ at: 0, sound: 'ready', seat, pan }, { at: T.callDelay, voice: CALL_WORDS.ready, seat, pan });
           cues.push({ at: landing + T.voiceDelay + 0.35, voice: spokenTile(/** @type {number} */ (e.tile)), seat, pan });
         } else {
           cues.push({ at: landing + T.voiceDelay, voice: spokenTile(/** @type {number} */ (e.tile)), seat, pan });
@@ -169,6 +177,8 @@ export function eventCues(events, { viewer = 0, landing = 0, win = true } = {}) 
  */
 export function promptAlert(prev, ui, changed = false) {
   if (ui.promptMode !== 'main' || (prev?.promptMode === 'main' && !changed)) return false;
+  // 重播打完牌往右滑走的提示列（promptKind = 上一個請求）不是新的提示列
+  if (ui.promptKind) return false;
   if (ui.readyStyle === 'lateReady') return false;
   const b = ui.buttons;
   return Boolean(b && (b.win || b.pong || b.chow || b.kong || b.ready));
@@ -234,7 +244,10 @@ export function replayCues(model) {
   // 牌局：每一批事件（第一批是配牌，開場已經處理）
   model.snapshots.forEach((snap, i) => {
     if (i === 0) return;
-    add(snap.at, eventCues(snap.events, { viewer, win: false }));
+    // 出牌的喀聲在放大圈落進牌河那一刻（劇本寫了 out 的那幾次早一兩格）
+    const out = snap.steps?.find((s) => s.motion?.out !== undefined)?.motion?.out;
+    const landing = out !== undefined ? out - snap.at + AUDIO_TIMING.clickAfterOut : AUDIO_TIMING.replayLanding;
+    add(snap.at, eventCues(snap.events, { viewer, win: false, landing }));
   });
 
   // 提示列出現的鈴聲：吃碰胡在提示列出現後 0.12 秒，你的回合（摸牌後）跟「叮」同時
@@ -242,7 +255,9 @@ export function replayCues(model) {
   let prevUi = null;
   model.snapshots.forEach((snap, i) => {
     if (i === 0) return;
-    const ui = model.frameAt(snap.at + 1e-3).ui;
+    // 提示偶爾晚一兩格才出現（劇本 prompts），在出現那一刻看；鈴聲時間還是從出牌算（影片量的）
+    const asked = snap.obs.request?.seat === viewer;
+    const ui = model.frameAt((asked ? model.promptStart(snap.at) : snap.at) + 1e-3).ui;
     if (promptAlert(prevUi, ui, snap.events.length > 0)) {
       const turn = snap.obs.request?.kind === 'turn';
       cues.push({ at: snap.at + (turn ? AUDIO_TIMING.dingDelay : AUDIO_TIMING.alertDelay), sound: 'alert' });
