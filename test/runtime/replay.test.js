@@ -20,14 +20,14 @@ test('配牌前是開場（抓位、玩家資訊），之後才有牌局', () =>
 });
 
 test('四家都有 5 秒倒數，從摸牌（第一手從補花理牌後）起算，倒數完就消失', () => {
-  assert.deepEqual(at(21.0).ui.turnTimer, { seat: 1, seconds: 5, style: 'turn' });
+  assert.deepEqual(at(21.0).ui.turnTimer, { seat: 1, seconds: 5 });
   assert.equal(at(22.0).ui.turnTimer.seconds, 4);
   assert.equal(at(22.8).ui.turnTimer, null, '出牌後到下一家摸牌前沒有倒數');
-  assert.deepEqual(at(23.5).ui.turnTimer, { seat: 2, seconds: 5, style: 'turn' });
-  assert.deepEqual(at(27.5).ui.turnTimer, { seat: 0, seconds: 4, style: 'turn' });
+  assert.deepEqual(at(23.5).ui.turnTimer, { seat: 2, seconds: 5 });
+  assert.deepEqual(at(27.5).ui.turnTimer, { seat: 0, seconds: 4 });
   assert.equal(at(50.5).ui.turnTimer.seconds, 1, '下家那手想了很久');
   assert.equal(at(51.5).ui.turnTimer, null, '倒數完就消失');
-  assert.deepEqual(at(32.0).ui.turnTimer, { seat: 2, seconds: 4, style: 'turn' }, '槓完補牌也重新倒數');
+  assert.deepEqual(at(32.0).ui.turnTimer, { seat: 2, seconds: 4 }, '槓完補牌也重新倒數');
 });
 
 test('出牌放大圈：打出後短暫出現在出牌那家；輪到你決定吃碰時一直留著', () => {
@@ -38,7 +38,10 @@ test('出牌放大圈：打出後短暫出現在出牌那家；輪到你決定�
   assert.equal(claim.ui.discardPop.seat, 3);
   assert.equal(label(claim.ui.discardPop.tile), 'P');
   assert.equal(claim.ui.buttons.pong, true);
-  assert.equal(claim.ui.turnTimer.style, 'alarm');
+  assert.equal(claim.ui.promptMode, 'main', '提示列在 → 鬧鐘移到正中');
+  // 影片：上家 43.5 打白板，44.0 還是 5、44.5 已經 4
+  assert.equal(at(44.0).ui.turnTimer.seconds, 5);
+  assert.equal(at(44.5).ui.turnTimer.seconds, 4);
 });
 
 test('你的提示列：碰後可聽、取消就收起、之後是補聽；吃的提示、自摸', () => {

@@ -17,49 +17,33 @@ function circleHitsRect(cx, cy, r, x, y, w, h) {
   return (nx - cx) ** 2 + (ny - cy) ** 2 < r * r;
 }
 
-test('牌河再長都不會被中央的倒數圓盤（含指向別家的箭頭）蓋住', () => {
-  const [cx, cy] = L.TIMER.center;
-  const r = L.TIMER.size / 2 + 6;
-  for (let position = 0; position < 4; position++) {
-    for (let count = 1; count <= 30; count++) {
-      for (const flowers of position === 0 ? [0, 2, 4, 8] : [0]) {
-        const g = L.RIVER_GRIDS[position];
-        for (const p of L.riverPositions(position, count, flowers)) {
-          assert.ok(!circleHitsRect(cx, cy, r, p.x, p.y, g.w, g.h), `位置 ${position}、${count} 張、花 ${flowers}：(${p.x}, ${p.y}) 被倒數蓋住`);
-        }
-      }
-    }
-  }
-});
+/** 倒數在畫面上的圓心（取金框的真值框中心） @param {ReturnType<typeof groundTruth>} truth */
+function timerCenter(truth) {
+  const t = truth.find((g) => g.type === 'timer');
+  if (!t) return null;
+  const [x, y, w, h] = t.bounds;
+  return [x + w / 2, y + h / 2];
+}
 
-test('最後三秒倒數變紅、外緣一圈紅光一秒脹一次，紅光不超出安全半徑', () => {
+test('倒數照參考影片：別家是紅底金框圓盤在那家牌河前、有指向那家的箭頭；你是鬧鐘，有提示列時移到正中', () => {
   const base = buildFixture('turn');
-  /** @param {number} seconds */
-  const at = (seconds) => buildScene({ ...base, ui: { ...base.ui, timer: { seat: 0, seconds } } });
-  const glowOf = (/** @type {ReturnType<typeof at>} */ scene) => scene.items.find((i) => i.type === 'circle' && i.fill?.kind === 'radial' && i.fill.stops?.[0]?.[1] === 'rgba(255,90,90,0.8)');
-  assert.equal(glowOf(at(8)), undefined);
-  const g3 = glowOf(at(3));
-  const g2 = glowOf(at(2));
-  assert.ok(g3 && g2);
-  assert.notEqual(g3.r, g2.r, '一秒脹一次');
-  for (const g of [g3, g2]) assert.ok(g.r <= L.TIMER.size / 2 + 6);
-  assert.ok(at(3).items.some((i) => i.type === 'arc' && i.stroke === '#ff6b6b'));
-});
-
-test('長牌河局面：倒數在中央，指向正在倒數的那家，且不壓到任何一張牌', () => {
-  const frame = buildFixture('longRivers');
-  const scene = buildScene(frame);
-  const truth = groundTruth(scene);
-  const timer = truth.find((t) => t.type === 'timer');
-  assert.ok(timer);
-  const [x, y, w, h] = timer.bounds;
-  assert.deepEqual([x + w / 2, y + h / 2], [...L.TIMER.center]);
-  const arrow = scene.items.find((i) => i.type === 'triangle' && i.dir === 'right');
-  assert.ok(arrow, '倒數的是右邊那家，應有向右的箭頭');
-  for (const t of truth.filter((g) => g.type === 'tile' && g.area === 'river')) {
-    const [tx, ty, tw, th] = t.bounds;
-    assert.ok(!circleHitsRect(L.TIMER.center[0], L.TIMER.center[1], L.TIMER.size / 2, tx, ty, tw, th), `座位 ${t.seat} 第 ${t.index} 張被蓋住`);
+  /** @param {number} seat @param {string} [promptMode] */
+  const at = (seat, promptMode = 'none') => buildScene({ ...base, ui: { ...base.ui, promptMode, turnTimer: { seat, seconds: 4 } } });
+  const spots = L.TURN_TIMER.spots;
+  for (const [seat, position, dir] of /** @type {const} */ ([[1, 1, 'right'], [2, 2, 'up'], [3, 3, 'left']])) {
+    const scene = at(seat);
+    assert.deepEqual(timerCenter(groundTruth(scene)), [spots[position].cx, spots[position].cy], `座位 ${seat}`);
+    assert.ok(scene.items.some((i) => i.type === 'triangle' && i.dir === dir), `座位 ${seat} 箭頭朝 ${dir}`);
+    assert.ok(scene.items.some((i) => i.type === 'text' && i.text === '4' && i.color === '#ffffff'));
   }
+  const mine = at(0);
+  assert.deepEqual(timerCenter(groundTruth(mine)), [spots[0].cx, spots[0].cy]);
+  assert.ok(mine.items.some((i) => i.type === 'polygon'), '鬧鐘右上的小閃電');
+  assert.deepEqual(timerCenter(groundTruth(at(0, 'main'))), [L.TURN_TIMER.raised.cx, L.TURN_TIMER.raised.cy]);
+  // 數到 0 就消失
+  assert.equal(timerCenter(groundTruth(buildScene({ ...base, ui: { ...base.ui, turnTimer: { seat: 1, seconds: 0 } } }))), null);
+  // 一般牌局（只有你的倒數）也用同一套樣子
+  assert.deepEqual(timerCenter(groundTruth(buildScene({ ...base, ui: { ...base.ui, promptMode: 'none', timer: { seat: 0, seconds: 7 } } }))), [spots[0].cx, spots[0].cy]);
 });
 
 const match = /** @type {import('../../src/core/contracts.js').MatchView} */ (/** @type {unknown} */ ({ names: ['甲', '乙', '丙', '丁'], base: 500, perTai: 200 }));
@@ -112,7 +96,7 @@ test('結算面板：顯示合計與付款說明，明細區塊落在牌與分�
   assert.equal(texts.filter((t) => t.text === '1 台').length, 3);
 });
 
-test('可以吃碰時，可取的那張牌放大顯示在桌面上方中央；其他時候不顯示', () => {
+test('可以吃碰時，可取的那張牌放大在出牌那家旁邊（對家打出就在上方中央）；其他時候不顯示', () => {
   const claim = groundTruth(buildScene(buildFixture('claim')));
   const spot = claim.filter((t) => t.area === 'claim');
   assert.equal(spot.length, 1);
@@ -123,4 +107,12 @@ test('可以吃碰時，可取的那張牌放大顯示在桌面上方中央；�
   for (const name of ['turn', 'ready', 'longRivers', 'settlement']) {
     assert.equal(groundTruth(buildScene(buildFixture(name))).filter((t) => t.area === 'claim').length, 0, name);
   }
+  // 重播：剛打出的牌放大在出牌那家旁邊（上家 → 左邊）
+  const base = buildFixture('turn');
+  const left = base.observation.seats[3].discards.at(-1)?.tile ?? base.observation.seats[0].hand?.[0];
+  const pop = groundTruth(buildScene({ ...base, ui: { ...base.ui, discardPop: { seat: 3, tile: /** @type {number} */ (left), age: 0.1 } } }));
+  const p = pop.find((t) => t.type === 'pop');
+  assert.ok(p);
+  const [px, py, pw, ph] = p.bounds;
+  assert.deepEqual([px + pw / 2, py + ph / 2], [L.DISCARD_POP.spots[3].cx, L.DISCARD_POP.spots[3].cy]);
 });

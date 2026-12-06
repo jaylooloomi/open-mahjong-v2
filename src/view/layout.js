@@ -95,8 +95,10 @@ export function bottomFlowerRect(i, count = 1) {
  */
 export const OPPONENT_FLOWER = Object.freeze({
   top: Object.freeze({ x: 742, dx: -21, y: 217, w: 20, h: 29 }),
-  left: Object.freeze({ x: 298, dx: -10.2, y: 308, dy: 15.6, w: 19, h: 26 }),
-  right: Object.freeze({ x: 833, dx: 10.2, y: 308, dy: 15.6, w: 19, h: 26 }),
+  // 左右兩家：平躺、一張疊一張，在牌牆盡頭旁（參考影片上家 307..335 × 247..269）。
+  // 下家影片沒出現過：右邊牌牆的上端比左邊高（到 y249），左右對稱會碰到，往桌心挪 22 px。
+  left: Object.freeze({ x: 307, dx: 5, y: 251, dy: -4, w: 26, h: 19 }),
+  right: Object.freeze({ x: 795, dx: -5, y: 251, dy: -4, w: 26, h: 19 }),
 });
 
 /** @returns {Rect} */
@@ -106,25 +108,26 @@ export function opponentFlowerRect(/** @type {number} */ position, /** @type {nu
     return { x: g.x + g.dx * i, y: g.y, w: g.w, h: g.h };
   }
   const g = position === POSITION.LEFT ? OPPONENT_FLOWER.left : OPPONENT_FLOWER.right;
-  return { x: g.x + g.dx * i, y: g.y + g.dy * i, w: g.w, h: g.h };
+  // 第二張起疊高 4 px（影片兩張的樣子），之後只往旁邊錯開，才不會疊進對家牌牆
+  return { x: g.x + g.dx * i, y: g.y + g.dy * Math.min(i, 1), w: g.w, h: g.h };
 }
 
 // ── 牌河 ────────────────────────────────────────────────────────────
-/** 下方與左右兩家牌河的牌（對家的在 RIVER_GRIDS[2] 另訂，小一號）。 */
-export const RIVER = Object.freeze({ tileW: 35, tileH: 50, edge: 10 });
+/** 四家牌河的牌（參考影片：35×51，牌底 10）。 */
+export const RIVER = Object.freeze({ tileW: 35, tileH: 51, edge: 10 });
 
 /**
- * 依畫面位置排列：下、右、上、左（本沙盒設計，參考畫面是第一打，桌上還沒有牌河）。
- * 四家牌河都在牌牆圍出的範圍內：下方 9 格停在下方牌牆左端（570）之前、上方從牌牆下緣（246）之後開始，
- * 左右兩家每排 6 格，最內側那格停在倒數圓盤外（圓盤在桌面正中央，左右對稱），牌河再長也不會被蓋住。
- * 對家的牌河離得最遠，牌畫小一號（透視），兩排才不會碰到倒數圓盤上指向對家的箭頭。
+ * 依畫面位置排列：下、右、上、左。位置量自參考影片（每張 35×51、間距 36）：
+ *   下 y440 從 x252 往右、右 y318 從 x805 往左、上 y237 從 x721 往左、左 y318 從 x313 往右。
+ * 影片第一局最多到對家 7 張、左右 6 張，都還在同一排；換排後的位置是本沙盒的設計。
+ * 下方一排 8 張：第 9 張會碰到你出牌時的鬧鐘（576,472）。
  * w、h、edge：牌的大小與牌底厚度。
  */
 export const RIVER_GRIDS = Object.freeze([
-  Object.freeze({ x: 245, y: 441, dx: 36, dy: 40, cols: 9, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
-  Object.freeze({ x: 796, y: 317, dx: -36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
-  Object.freeze({ x: 721, y: 250, dx: -32, dy: 35, cols: 7, w: 31, h: 44, edge: 9 }),
-  Object.freeze({ x: 319, y: 317, dx: 36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 252, y: 440, dx: 36, dy: 40, cols: 8, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 805, y: 318, dx: -36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 721, y: 237, dx: -36, dy: 40, cols: 7, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
+  Object.freeze({ x: 313, y: 318, dx: 36, dy: 40, cols: 6, w: RIVER.tileW, h: RIVER.tileH, edge: RIVER.edge }),
 ]);
 
 /**
@@ -161,10 +164,54 @@ export function riverPositions(position, count, bottomFlowerCount = 0) {
 
 // ── 動作列 ──────────────────────────────────────────────────────────
 /**
- * 可以吃、碰、槓、胡（或搶槓）時，把那張牌放大顯示在桌面上方中央。
- * 參考畫面：外圈半徑 77.5（圈線 3 px 畫在 r = 76），牌 78×103。
+ * 出牌放大圈：打出的牌放大在出牌那家旁邊（黑底、金色外光）；輪到你決定吃碰時一直留著。
+ * 參考截圖（對家打出）：外圈半徑 77.5（圈線 3 px 畫在 r = 76），牌 78×103。
+ * 其他三家的位置量自參考影片：下 (580,518)、右 (870,315)、左 (300,322)。
  */
+export const DISCARD_POP = Object.freeze({
+  r: 76,
+  tileW: 78,
+  tileH: 103,
+  spots: Object.freeze([
+    Object.freeze({ cx: 580, cy: 518 }),
+    Object.freeze({ cx: 870, cy: 315 }),
+    Object.freeze({ cx: 575, cy: 206 }),
+    Object.freeze({ cx: 300, cy: 322 }),
+  ]),
+});
+/** 對家打出時的放大圈（= DISCARD_POP 上方那個） */
 export const CLAIM_SPOTLIGHT = Object.freeze({ cx: 575, cy: 206, r: 76, tileW: 78, tileH: 103 });
+
+/**
+ * 吃碰槓聽的喊聲大字（約 1.3 秒），量自參考影片：對家 (574,224)、下家 (840,340)、你在提示列中間 (580,490)；
+ * 上家沒出現過，跟下家左右對稱。聽是藍字，在下家人物旁 (936,308)。
+ */
+export const CALLOUT = Object.freeze({
+  size: 112,
+  spots: Object.freeze([
+    Object.freeze({ cx: 575, cy: 490 }),
+    Object.freeze({ cx: 840, cy: 340 }),
+    Object.freeze({ cx: 574, cy: 224 }),
+    Object.freeze({ cx: 310, cy: 340 }),
+  ]),
+  readySpots: Object.freeze([
+    Object.freeze({ cx: 580, cy: 490 }),
+    Object.freeze({ cx: 936, cy: 308 }),
+    Object.freeze({ cx: 574, cy: 224 }),
+    Object.freeze({ cx: 214, cy: 308 }),
+  ]),
+});
+
+/** 聽牌後人物旁的青綠色「聽」圓章：下家量自參考影片 (884,137)；上家左右對稱，對家放在頭像右上。 */
+export const READY_BADGE = Object.freeze({
+  r: 24,
+  spots: Object.freeze([
+    null,
+    Object.freeze({ cx: 885, cy: 140 }),
+    Object.freeze({ cx: 636, cy: 52 }),
+    Object.freeze({ cx: 265, cy: 140 }),
+  ]),
+});
 
 /** 參考畫面：圓鈕直徑 102、中心 y 489.5，間距 180；取消 986..1085 × 468..511。 */
 export const ACTION_BAR = Object.freeze({
@@ -176,6 +223,18 @@ export const ACTION_BAR = Object.freeze({
   x: Object.freeze({ chow: 137, pong: 317, kong: 497, ready: 676, win: 856 }),
   labels: Object.freeze({ chow: '吃', pong: '碰', kong: '槓', ready: '聽' }),
   cancel: Object.freeze({ cx: 1035.5, cy: 489.5, w: 100, h: 44 }),
+  /**
+   * 參考影片：輪到你出牌、第一次可以聽時，聽的右邊多一段說明，五顆鈕往左擠、胡移到右邊。
+   * 之後（補聽列）只剩補聽、補槓、取消。
+   */
+  hintLayout: Object.freeze({
+    x: Object.freeze({ chow: 135, pong: 282, kong: 428, ready: 575, win: 888 }),
+    hint: Object.freeze({ x: 645, y1: 478, y2: 505, size: 21 }),
+  }),
+  late: Object.freeze({
+    x: Object.freeze({ ready: 707, kong: 887 }),
+    labels: Object.freeze({ ready: '補聽', kong: '補槓' }),
+  }),
   /** 選吃／槓組合時取代五顆按鈕，放在動作列中間（不蓋到倒數）。 */
   variants: Object.freeze({ top: 465, h: 50, gap: 14 }),
   hintY: 447,
@@ -189,6 +248,22 @@ export const ACTION_BAR = Object.freeze({
 export const TIMER = Object.freeze({
   size: 70,
   center: Object.freeze([575, 376]),
+});
+
+/**
+ * 出牌倒數（參考影片）：四家都有，從 5 數到 0 就消失。
+ * 別家：紅底金框圓盤，在各家牌河前；你：鬧鐘，在手牌上方，有提示列時移到桌面正中（raised）。
+ * 量到的中心：下 (576,472)、右 (859,325)、上 (576,259)、左 (300,329)、正中 (575,378)；金框外徑約 37。
+ */
+export const TURN_TIMER = Object.freeze({
+  r: 37,
+  spots: Object.freeze([
+    Object.freeze({ cx: 576, cy: 472 }),
+    Object.freeze({ cx: 859, cy: 325 }),
+    Object.freeze({ cx: 576, cy: 259 }),
+    Object.freeze({ cx: 300, cy: 329 }),
+  ]),
+  raised: Object.freeze({ cx: 575, cy: 378 }),
 });
 
 // ── 頂列 ────────────────────────────────────────────────────────────
@@ -245,7 +320,7 @@ export const SEAT_SPOTS = Object.freeze([
  */
 const DEALER_SPOTS = [
   { cx: 360, cy: 423, arrow: null },
-  { cx: 800, cy: 425, arrow: 'right' },
+  { cx: 872, cy: 405, arrow: 'right' },
   { cx: 785.5, cy: 279, arrow: 'up' },
   { cx: 360, cy: 285, arrow: 'left' },
 ];

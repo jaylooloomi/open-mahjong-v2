@@ -103,14 +103,15 @@ test('被吃碰槓拿走的捨牌不留在牌河，後面的牌往前補', () =>
   }
 });
 
-test('最新一張捨牌有外框與箭頭；宣告聽牌的捨牌有「聽」標記', () => {
+test('最新一張捨牌上方有紅色倒三角（參考影片，不加外框）；宣告聽牌的捨牌有「聽」標記', () => {
   const frame = buildFixture('ready');
   const scene = buildScene(frame);
   const last = /** @type {{seat:number, tile:number}} */ (frame.observation.lastDiscard);
-  const latest = scene.items.filter((it) => it.type === 'tile' && it.outline === 'latest' && it.gt?.area === 'river');
-  assert.equal(latest.length, 1);
-  assert.equal(latest[0].tileId, last.tile);
-  assert.ok(scene.items.some((it) => it.type === 'triangle' && it.forTileId === last.tile));
+  assert.equal(scene.items.filter((it) => it.type === 'tile' && it.outline === 'latest').length, 0);
+  const marks = scene.items.filter((it) => it.type === 'triangle' && it.forTileId === last.tile);
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].dir, 'down');
+  assert.equal(marks[0].fill, '#ff4d2e');
   const readyTile = frame.observation.seats[1].discards.find((d) => d.readyDeclared);
   assert.ok(readyTile);
   assert.ok(scene.items.some((it) => it.type === 'text' && it.text === '聽' && it.forTileId === readyTile.tile));

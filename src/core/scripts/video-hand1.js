@@ -76,7 +76,7 @@ export const VIDEO_HAND1 = Object.freeze({
     [39.3, 2, 'draw', 'F'],
     [40.8, 2, 'discard', 'F'],
     [41.2, 3, 'draw', 'P'],
-    [43.6, 3, 'discard', 'P'],
+    [43.5, 3, 'discard', 'P'],
     [44.8, 0, 'pong'],
     [46.1, 0, 'discard', '4s'],
     [46.2, 1, 'draw', '5s'],

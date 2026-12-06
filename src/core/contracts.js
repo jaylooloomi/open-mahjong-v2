@@ -216,6 +216,16 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
  * @property {{tile:number, fromSeat:number, progress:number}|null} discardAnimation  捨牌飛行動畫（0..1）
  * @property {{open:boolean, bubbles:Array<{seat:number, text:string}>}} [chat]
  *   快速聊天：open = 短句選單打開；bubbles = 目前在各家旁邊的對話框（自己說的話、別家吃碰槓聽的喊聲）
+ *
+ * 以下只有劇本重播（runtime/replay.js）才有：
+ * @property {number} [time]               影片秒數
+ * @property {'intro'|'play'|'winGrab'|'winText'|'winCutIn'|'settlement'|'reveal'} [stage]  重播進行到哪一段
+ * @property {{seat:number, seconds:number}|null} [turnTimer]  四家的出牌倒數（從摸牌起 5 秒）
+ * @property {{seat:number, tile:number, age:number}|null} [discardPop]  剛打出的牌放大在出牌那家旁邊
+ * @property {{seat:number, kind:string, age:number}|null} [callout]  吃碰槓聽的喊聲大字
+ * @property {{age:number, stage:string}|null} [winSequence]  自摸／胡牌之後的動畫
+ * @property {'ready'|'lateReady'} [readyStyle]  聽的提示列：ready = 整列附說明，lateReady = 補聽／補槓
+ * @property {{id:string, players:Array<Record<string, unknown>>, seatDraw:Record<string, unknown>|null}} [replay]  劇本的玩家資料
  */
 
 /**

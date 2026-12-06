@@ -143,10 +143,10 @@ export class ReplayModel {
       ui.readyStyle = this.readyStyleAt(snap.at);
       const left = this.secondsLeft(t, snap.at);
       if (left > 0) ui.timer = { seat: this.viewer, seconds: left };
-      ui.turnTimer = left > 0 ? { seat: this.viewer, seconds: left, style: h.promptMode === 'none' ? 'turn' : 'alarm' } : null;
+      ui.turnTimer = left > 0 ? { seat: this.viewer, seconds: left } : null;
     } else if (obs.phase === 'turn' && ui.stage === 'play' && turnStart !== null) {
       const left = this.secondsLeft(t, turnStart);
-      ui.turnTimer = left > 0 ? { seat: obs.turnSeat, seconds: left, style: 'turn' } : null;
+      ui.turnTimer = left > 0 ? { seat: obs.turnSeat, seconds: left } : null;
     }
 
     // 出牌放大圈

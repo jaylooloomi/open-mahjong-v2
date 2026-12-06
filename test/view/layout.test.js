@@ -63,21 +63,19 @@ test('等比縮放置中，fixedScale = 1 為原尺寸', () => {
   assert.deepEqual(L.toLogical(287.5, 180, 575, 360), { x: 575, y: 360 });
 });
 
-test('牌河：兩排內照格線，下方第二排從花牌後開始，對家的牌小一號', () => {
+test('牌河：位置照參考影片（每張 35×51、間距 36），下方第二排從花牌後開始', () => {
   const bottom = L.riverPositions(L.POSITION.BOTTOM, 12);
-  assert.deepEqual(bottom[0], { x: 245, y: 441, row: 0 });
-  assert.equal(bottom[8].x, 245 + 8 * 36);
-  assert.deepEqual(bottom[9], { x: 245, y: 481, row: 1 });
-  assert.equal(L.riverPositions(L.POSITION.BOTTOM, 12, 3)[9].x, 245 + 3 * 36);
-  assert.deepEqual(L.riverPositions(L.POSITION.TOP, 3).map((p) => p.x), [721, 689, 657]);
-  assert.deepEqual(L.riverPositions(L.POSITION.RIGHT, 1)[0], { x: 796, y: 317, row: 0 });
-  assert.deepEqual(L.riverPositions(L.POSITION.LEFT, 1)[0], { x: 319, y: 317, row: 0 });
-  assert.ok(L.RIVER_GRIDS[L.POSITION.TOP].w < L.RIVER.tileW && L.RIVER_GRIDS[L.POSITION.TOP].h < L.RIVER.tileH);
-  // 左右兩家的牌河以桌面中央（倒數圓盤）左右對稱
-  const cx = L.TIMER.center[0];
-  const leftInner = L.RIVER_GRIDS[3].x + 5 * 36 + L.RIVER.tileW;
-  const rightInner = L.RIVER_GRIDS[1].x - 5 * 36;
-  assert.equal(cx - leftInner, rightInner - cx);
+  assert.deepEqual(bottom[0], { x: 252, y: 440, row: 0 });
+  assert.equal(bottom[7].x, 252 + 7 * 36);
+  assert.deepEqual(bottom[8], { x: 252, y: 480, row: 1 });
+  assert.equal(L.riverPositions(L.POSITION.BOTTOM, 12, 3)[8].x, 252 + 3 * 36);
+  // 影片第一局：對家 7 張、左右 6 張都還在同一排
+  const top = L.riverPositions(L.POSITION.TOP, 7);
+  assert.deepEqual(top.map((p) => p.x), [721, 685, 649, 613, 577, 541, 505]);
+  assert.ok(top.every((p) => p.y === 237));
+  assert.deepEqual(L.riverPositions(L.POSITION.RIGHT, 6).map((p) => [p.x, p.y]), [805, 769, 733, 697, 661, 625].map((x) => [x, 318]));
+  assert.deepEqual(L.riverPositions(L.POSITION.LEFT, 6).map((p) => [p.x, p.y]), [313, 349, 385, 421, 457, 493].map((x) => [x, 318]));
+  assert.ok(L.RIVER_GRIDS.every((g) => g.w === 35 && g.h === 51));
 });
 
 test('牌河超過兩排時壓縮間距，仍留在原本的區域', () => {
@@ -125,7 +123,11 @@ test('對手花牌列不碰到牌河與牌架', () => {
     const rack = Array.from({ length: 18 }, (_, t) => L.rackSlot(position, Math.min(t, 17)));
     for (let i = 0; i < 8; i++) {
       const f = L.opponentFlowerRect(position, i);
-      for (const r of river) assert.ok(!overlap(f, r), `位置 ${position} 第 ${i} 張花與牌河重疊`);
+      for (const r of river) {
+        // 參考影片：對家的花在牌河第一張後面，下緣被那張蓋住幾 px（牌河畫在花的前面）
+        const behind = position === L.POSITION.TOP && f.y + f.h - r.y <= 10;
+        assert.ok(!overlap(f, r) || behind, `位置 ${position} 第 ${i} 張花與牌河重疊`);
+      }
       for (const r of rack) assert.ok(!overlap(f, r), `位置 ${position} 第 ${i} 張花與牌架重疊`);
     }
   }
@@ -179,7 +181,13 @@ test('牌牆不碰到牌河（兩排滿）與四家的花', () => {
   for (let position = 0; position < 4; position++) {
     const g = L.RIVER_GRIDS[position];
     const river = L.riverPositions(position, 2 * g.cols, 0).map((p) => ({ x: p.x, y: p.y, w: g.w, h: g.h }));
-    for (const r of river) for (const w of walls) assert.ok(!overlap(r, w.b), `位置 ${position} 的牌河碰到位置 ${w.position} 的牌牆`);
+    for (const r of river) {
+      for (const w of walls) {
+        // 參考影片：對家牌河第一排在 y237，蓋在對家牌牆（中段牌墩下緣到 246）前面，最多 9 px（牌河在前、照樣看得到）
+        const graze = position === L.POSITION.TOP && w.position === L.POSITION.TOP && r.y === g.y && w.b.y + w.b.h - r.y <= 10;
+        assert.ok(!overlap(r, w.b) || graze, `位置 ${position} 的牌河碰到位置 ${w.position} 的牌牆`);
+      }
+    }
   }
   for (let i = 0; i < 8; i++) {
     for (const w of walls) {

@@ -56,15 +56,17 @@ export const THEME = Object.freeze({
     negative: '#ff8a80',
   }),
   accent: Object.freeze({ mint: '#6ff2c8', cyan: '#5fd7ff', amber: '#ffb74d' }),
+  /** 動作鈕（取自參考影片的顏色）：吃碰槓橘、聽藍、胡／自摸桃紅加金框、取消紅、不能按的深灰 */
   buttons: Object.freeze({
-    chow: Object.freeze(['#5cc46a', '#1b6b2a']),
-    pong: Object.freeze(['#4aa3f0', '#0d47a1']),
-    kong: Object.freeze(['#b05ad0', '#4a148c']),
-    ready: Object.freeze(['#ffca4a', '#d35400']),
-    win: Object.freeze(['#ff5a4f', '#8e0000']),
-    disabled: Object.freeze(['#454c55', '#262b31']),
-    disabledText: '#8a939d',
-    cancel: Object.freeze(['#55656f', '#2c373e']),
+    chow: Object.freeze(['#ffb36a', '#f55100']),
+    pong: Object.freeze(['#ffb36a', '#f55100']),
+    kong: Object.freeze(['#ffb36a', '#f55100']),
+    ready: Object.freeze(['#58d6f7', '#0281e6']),
+    win: Object.freeze(['#f26db3', '#c31057']),
+    winRing: '#f6e959',
+    disabled: Object.freeze(['rgba(74,71,71,0.88)', 'rgba(30,31,28,0.88)']),
+    disabledText: '#c8c3c0',
+    cancel: Object.freeze(['#f23d06', '#c41f1c']),
   }),
 });
 

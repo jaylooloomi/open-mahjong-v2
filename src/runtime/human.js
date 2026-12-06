@@ -96,7 +96,8 @@ export class HumanController {
       const ready = options.filter((o) => o.type === 'discard' && o.ready);
       const kongs = options.filter((o) => o.type === 'concealedKong' || o.type === 'addedKong');
       const tsumo = options.some((o) => o.type === 'tsumo');
-      ui.buttons = { ...NO_BUTTONS, kong: kongs.length > 0, ready: ready.length > 0, win: tsumo, winLabel: '自摸', cancel: tsumo || kongs.length > 0 || ready.length > 0 };
+      // 參考影片：可以自摸時「聽」不能按；不能自摸時第五顆鈕寫「胡」（灰的）
+      ui.buttons = { ...NO_BUTTONS, kong: kongs.length > 0, ready: ready.length > 0 && !tsumo, win: tsumo, winLabel: tsumo ? '自摸' : '胡', cancel: tsumo || kongs.length > 0 || ready.length > 0 };
       ui.promptMode = ui.buttons.cancel ? 'main' : 'none';
       ui.selectableTiles = plain.map((o) => /** @type {{tile:number}} */ (o).tile);
       this.ui = ui;

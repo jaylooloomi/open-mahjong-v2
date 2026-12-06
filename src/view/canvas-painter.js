@@ -120,6 +120,17 @@ export function paintItem(ctx, item, tiles, ps = 1) {
     case 'triangle':
       paintTriangle(ctx, item);
       break;
+    case 'polygon': {
+      const pts = /** @type {Array<[number, number]>} */ (item.points ?? []);
+      if (pts.length < 3) break;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const [x, y] of pts.slice(1)) ctx.lineTo(x, y);
+      ctx.closePath();
+      ctx.lineJoin = 'round';
+      fillAndStroke(ctx, item, ps);
+      break;
+    }
     default:
       break;
   }
