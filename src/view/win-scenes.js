@@ -25,6 +25,7 @@ import { SEAT_LOOKS, THEME } from './theme.js';
  * @property {(x:number, y:number, text:string, o?: any) => any} text
  * @property {(r:{x:number,y:number,w:number,h:number}, id:number|null, style:string, o:any) => any} tile
  * @property {(region:any, target:any) => void} hit
+ * @property {any[]} items
  * @property {(position:number) => any} seatAt
  * @property {(seat:number) => number} positionOf
  */

@@ -12,15 +12,36 @@ const model = new ReplayModel(VIDEO_HAND1);
 const at = (/** @type {number} */ t) => /** @type {any} */ (model.frameAt(t));
 const label = (/** @type {number} */ id) => labelOf(kindOf(id));
 
-test('配牌前是開場（抓位、玩家資訊），之後才有牌局', () => {
+test('開場：抓位、玩家資訊、四輪配牌（128 → 64）、補花理牌（→ 60），20.5 秒莊家摸牌（→ 59）才開始打', () => {
   assert.equal(at(17).ui.stage, 'intro');
+  assert.equal(at(17).ui.intro.stage, 'seatDraw');
   assert.equal(at(17).observation.seats[0].hand.length, 0);
-  assert.equal(at(20.2).ui.stage, 'play');
-  assert.equal(at(20.2).observation.wall.drawable, 59);
+  assert.equal(at(18.5).ui.intro.stage, 'info');
+  // 影片 19.75 秒你有 12 張、20.0 秒 16 張，照配牌當下的順序（還沒理牌，花還在手上）
+  const twelve = at(19.75).observation;
+  assert.equal(twelve.seats[0].hand.map(label).join(' '), VIDEO_HAND1.hands[0].split(' ').slice(0, 12).join(' '));
+  assert.equal(twelve.seats[1].concealedCount, 12);
+  assert.equal(at(19.9).observation.wall.drawable, 80);
+  assert.equal(at(19.8).ui.intro.counter, null, '剩餘張數還沒滑下來');
+  assert.ok(at(19.9).ui.intro.counter > 0 && at(19.9).ui.intro.counter < 1, '正在從上方滑下來');
+  const sixteen = at(20.1);
+  assert.equal(sixteen.ui.intro.stage, 'deal');
+  assert.equal(sixteen.observation.wall.drawable, 64);
+  assert.equal(sixteen.ui.intro.counter, 1);
+  assert.equal(sixteen.observation.seats[0].hand.map(label).join(' '), VIDEO_HAND1.hands[0]);
+  // 補花理牌：你的梅菊換成北、中，排好
+  const sorted = at(20.4).observation;
+  assert.equal(sorted.wall.drawable, 60);
+  assert.equal(sorted.seats[0].hand.map(label).join(' '), '6m 6m 1p 6p 7p 8p 1s 4s 6s 6s N N N C P P');
+  assert.equal(sorted.seats[1].concealedCount, 16, '莊家還沒摸第 17 張');
+  assert.equal(at(20.6).ui.stage, 'play');
+  assert.equal(at(20.6).observation.wall.drawable, 59);
 });
 
 test('四家都有 5 秒倒數，從摸牌（第一手從補花理牌後）起算，倒數完就消失', () => {
   assert.deepEqual(at(21.0).ui.turnTimer, { seat: 1, seconds: 5 });
+  assert.equal(at(21.55).ui.turnTimer.seconds, 5, '影片 21.57 秒才變 4');
+  assert.equal(at(21.6).ui.turnTimer.seconds, 4);
   assert.equal(at(22.0).ui.turnTimer.seconds, 4);
   assert.equal(at(22.8).ui.turnTimer, null, '出牌後到下一家摸牌前沒有倒數');
   assert.deepEqual(at(23.5).ui.turnTimer, { seat: 2, seconds: 5 });

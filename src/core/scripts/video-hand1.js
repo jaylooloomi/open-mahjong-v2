@@ -17,18 +17,27 @@ export const VIDEO_HAND1 = Object.freeze({
   id: 'video-hand1',
   title: '影片第一局：碰白板後自摸 4 條',
   source: { start: 15.5, end: 112.0 },
-  rules: { base: 500, perTai: 200, feePercent: 15 },
+  /** 玩家資訊面板底下寫「16張麻將/1圈/5秒/一般局」 */
+  rules: { base: 500, perTai: 200, feePercent: 15, rounds: 1 },
   roundWind: 0,
   dealer: 1,
   /** 座位 0 你（下）、1 下家（右）、2 對家（上）、3 上家（左）的門風：西、北、東、南 */
   seatWinds: [2, 3, 0, 1],
   /** 開門骰子（點數 10：從莊家數到對家，對家的牌牆留 10 墩當牌尾）；影片沒有拍到這一擲 */
   dice: [3, 3, 4],
-  /** 開場抓位時畫面上的骰子與風牌（只影響開場動畫） */
-  seatDraw: { dice: [5, 4, 6], winds: { bottom: '東', right: '南', top: '西', left: '北' } },
+  /**
+   * 開場抓位（只影響開場動畫）：骰子點數、四個位置擺的風牌、抓位時坐在上／左／右的是誰（之後換到牌局的座位），
+   * 以及那時畫面上的所在地標籤。
+   */
+  seatDraw: {
+    dice: [5, 4, 6],
+    winds: { bottom: '東', right: '南', top: '西', left: '北' },
+    seats: { top: 3, left: 2, right: 1 },
+    pins: { top: { text: '新北市', icon: true }, right: { text: '海外地區', icon: false } },
+  },
   players: [
-    { name: '阿明', title: '牌桌新秀', level: 5, coins: 435752, score: 0, rating: 507, wins: 10352, winRate: 44, guild: '沙盒研究會', region: '海外' },
-    { name: '小凱', title: '春季挑戰者', level: 5, coins: 703726, score: 0, rating: 329, wins: 5734, winRate: 46, guild: 'Coins', region: '台中市' },
+    { name: '阿明', title: '牌桌新秀', level: 5, coins: 435752, score: 0, rating: 507, wins: 10352, winRate: 44, guild: '沙盒研究會', region: '', tag: '海外 菁英' },
+    { name: '小凱', title: '春季挑戰者', level: 5, coins: 703726, score: 0, rating: 329, wins: 5734, winRate: 46, guild: 'Coins', region: '新北市', tag: '新北市 菁英' },
     { name: '芸芸', title: '我就是好手', level: 5, coins: 16172, score: 0, rating: 537, wins: 6830, winRate: 40, guild: '麻將同好會', region: '' },
     { name: '志豪', title: '無', level: 7, coins: 2758, score: 0, rating: 71, wins: 1243, winRate: 38, guild: '目前沒有公會', region: '' },
   ],
@@ -54,10 +63,12 @@ export const VIDEO_HAND1 = Object.freeze({
   back: '2p 9s N C 1p f3 3p',
   /** 結算面板右下的牌局獎勵（票券張數） */
   reward: 3,
-  /** 配牌出現在畫面上的時間（之前是抓位與玩家資訊） */
+  /** 四家 16 張配完的時間（之前是抓位、玩家資訊與四輪配牌；開場各段時間從這裡起算） */
   dealAt: 20.0,
-  /** 莊家第一手的倒數開始（補花、理牌之後） */
-  firstTurnAt: 20.5,
+  /** 補花理牌完、莊家摸第 17 張，頂列按鈕出現 */
+  playAt: 20.5,
+  /** 莊家第一手的倒數開始（影片 21.57 秒 5 變 4） */
+  firstTurnAt: 20.57,
   /** 時間軸（影片秒數）。別家考慮吃碰但放棄的，放棄時間取下一家開始摸牌的那一刻。 */
   steps: [
     [22.6, 1, 'discard', 'F'],
@@ -126,6 +137,20 @@ export const VIDEO_HAND1 = Object.freeze({
   prompts: [
     [43.5, 'claim', 'pong'], [44.9, 'turn', 'ready'], [58.6, 'turn', 'ready'],
     [68.3, 'turn', 'lateReady'], [78.8, 'turn', 'lateReady'], [95.3, 'claim', 'chow'], [96.6, 'turn', 'tsumo'],
+  ],
+  /**
+   * 上家傳的貼圖：三張一組直排在畫面左緣，約 3 秒（開始、結束都是影片秒數）。
+   * 圖是本沙盒自己畫的（見 view/stickers.js），只照影片的時間、位置與大小。
+   */
+  stickers: [
+    [20.55, 23.65, 3, ['feed', 'god', 'come']],
+    [31.0, 33.7, 3, ['long', 'grr', 'cry']],
+    [46.3, 49.3, 3, ['play', 'tile', 'feed']],
+    [49.85, 52.65, 3, ['feed', 'grr', 'long']],
+    [62.0, 64.7, 3, ['long', 'grr', 'cry']],
+    [71.65, 73.5, 3, ['long', 'grr', 'cry']],
+    [73.9, 76.55, 3, ['feed', 'cry', 'grr']],
+    [97.95, 100.2, 3, ['feed', 'grr', 'long']],
   ],
   expect: {
     winner: 0,

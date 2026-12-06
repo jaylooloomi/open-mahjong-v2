@@ -14,6 +14,7 @@ import { HandEngine } from '../core/engine.js';
 import { Match } from '../core/match.js';
 import { createRules } from '../core/rules.js';
 import { ScriptCursor, cancelTimes, scriptMatchOptions } from '../core/script.js';
+import { kindFromLabel, kindOf } from '../core/tiles.js';
 import { wallStacks } from '../core/wall.js';
 import { HumanController, idleHumanUi } from './human.js';
 
@@ -33,6 +34,21 @@ export const REPLAY_TIMING = Object.freeze({
   winPush: 0.6,          // 自摸：推倒整排牌（99.6–100.2）
   winCutIn: 2.55,        // 自摸：橫幅過場（100.2–102.75，101.3 白光一閃後贏家人物出現）
   settlementSeconds: 2.55,// 結算面板（102.75–105.3，之後全開看牌）
+});
+
+/**
+ * 開場的牌局資料（時間從配牌完成 dealAt 起算，量自參考影片第一局 15.5–20.6 秒）。
+ * 骰盤、風牌、玩家資訊面板由 view/intro-scenes.js 依同一個相對時間畫；這裡決定的是牌局：
+ *   infoAt 之前是抓位（桌上還沒有牌牆），之後是玩家資訊面板，面板後面四輪配牌（每輪每家 4 張，128 → 64），
+ *   counterAt 起剩餘張數從上方滑入，sortAt 補花理牌（64 → 60），劇本的 playAt 莊家摸第 17 張、頂列按鈕出現。
+ */
+export const INTRO_TIMING = Object.freeze({
+  infoAt: -1.9,
+  infoEnd: -0.25,
+  dealRounds: Object.freeze([-0.95, -0.6, -0.3, -0.03]),
+  counterAt: -0.15,
+  counterSeconds: 0.12,
+  sortAt: 0.3,
 });
 
 /**
@@ -86,6 +102,12 @@ export class ReplayModel {
     this.winAt = null;
     /** @type {number[][][]|null} 牌局結束時剩下的牌牆（全開看牌用） */
     this.revealWall = null;
+    /** @type {number[]} 你的配牌照影片配牌當下的順序（還沒理牌） */
+    this.dealOrder = [];
+    /** @type {Observation|null} 補花理牌之後、莊家摸第 17 張之前 */
+    this.sorted = null;
+    /** @type {Map<number, Observation>} 第 k 輪配牌後的桌面 */
+    this.dealt = new Map();
     this.build();
   }
 
@@ -109,7 +131,10 @@ export class ReplayModel {
     };
     const hand = match.startHand();
     const cursor = new ScriptCursor(script);
-    this.snapshots.push({ at: script.dealAt, obs: match.observe(this.viewer), events: hand.drainEvents() });
+    const opening = hand.drainEvents();
+    this.snapshots.push({ at: script.playAt ?? script.dealAt, obs: match.observe(this.viewer), events: opening });
+    this.dealOrder = dealOrderOf(script, this.viewer, opening);
+    this.sorted = beforeDealerDraw(this.snapshots[0].obs, script.dealer);
     for (let guard = 0; hand.phase !== 'end'; guard++) {
       if (guard > 1000) throw new Error('劇本跑不完');
       const resolved = cursor.resolve(hand.pending(), (seat) => hand.players[seat].drawn);
@@ -147,7 +172,7 @@ export class ReplayModel {
    */
   frameAt(t) {
     const i = this.indexAt(t);
-    if (i < 0) return { observation: /** @type {Observation} */ (this.preDeal), ui: this.baseUi(t, { stage: 'intro' }) };
+    if (i < 0) return this.introFrame(t);
     const snap = this.snapshots[i];
     const obs = snap.obs;
     const phase = this.winAt !== null && t >= this.winAt ? winPhase(t - this.winAt) : null;
@@ -191,6 +216,10 @@ export class ReplayModel {
       ui.callout = { seat: /** @type {number} */ (callout.event.seat), kind: callout.event.type, age: t - callout.at };
     }
 
+    // 貼圖
+    const stickers = this.stickersAt(t);
+    if (stickers) ui.stickers = stickers;
+
     // 自摸之後
     if (phase && obs.result) {
       ui.winSequence = { age: t - /** @type {number} */ (this.winAt), stage: phase.stage, stageAge: phase.stageAge };
@@ -198,6 +227,57 @@ export class ReplayModel {
       if (phase.stage === 'reveal') ui.revealWall = this.revealWall;
     }
     return { observation: obs, ui };
+  }
+
+  /**
+   * 開場：抓位、玩家資訊（面板後面配牌）、配牌與補花理牌。
+   * @private @param {number} t @returns {Frame}
+   */
+  introFrame(t) {
+    const T = INTRO_TIMING;
+    const rel = t - this.script.dealAt;
+    const dealt = T.dealRounds.filter((at) => rel >= at).length;
+    const stage = rel < T.infoAt ? 'seatDraw' : rel < T.infoEnd ? 'info' : 'deal';
+    const counter = rel >= T.counterAt ? Math.min(1, (rel - T.counterAt) / T.counterSeconds) : null;
+    const ui = this.baseUi(t, { stage: 'intro' });
+    ui.intro = { stage, rel, dealt, counter };
+    const observation = rel >= T.sortAt && this.sorted ? this.sorted : this.dealtObservation(dealt);
+    return { observation, ui };
+  }
+
+  /**
+   * 第 k 輪配牌後的桌面：牌頭往前 16k 張，你看得到自己還沒理的牌，別家只看得到張數。
+   * @private @param {number} k
+   */
+  dealtObservation(k) {
+    const pre = /** @type {Observation} */ (this.preDeal);
+    if (k <= 0) return pre;
+    const cached = this.dealt.get(k);
+    if (cached) return cached;
+    const n = 4 * k;
+    const w = pre.wall;
+    /** @type {Observation} */
+    const obs = {
+      ...pre,
+      phase: 'deal',
+      wall: { ...w, head: w.head + 16 * k, remaining: w.remaining - 16 * k, drawable: w.drawable - 16 * k },
+      seats: pre.seats.map((s) => ({ ...s, concealedCount: n, hand: s.seat === this.viewer ? this.dealOrder.slice(0, n) : null, drawn: null, hasDrawnTile: false })),
+      request: null,
+    };
+    this.dealt.set(k, obs);
+    return obs;
+  }
+
+  /**
+   * 第 t 秒畫面上的貼圖（劇本的 stickers：[開始, 結束, 座位, 種類們]）。
+   * @private @param {number} t
+   */
+  stickersAt(t) {
+    const list = /** @type {Array<[number, number, number, string[]]>|undefined} */ (this.script.stickers) ?? [];
+    for (const [from, to, seat, kinds] of list) {
+      if (t >= from && t < to) return { seat, kinds: kinds.slice(), age: t - from, left: to - t };
+    }
+    return null;
   }
 
   /** @private @param {number} t @param {number} start */
@@ -275,6 +355,42 @@ export class ReplayModel {
       ...extra,
     };
   }
+}
+
+/**
+ * 你的配牌照劇本寫的順序（影片配牌當下由左到右）換成實體 id；對不上時照引擎理好的順序。
+ * @param {HandScript & Record<string, any>} script @param {number} viewer @param {GameEvent[]} events
+ */
+function dealOrderOf(script, viewer, events) {
+  const deal = events.find((e) => e.type === 'deal' && e.seat === viewer);
+  const sorted = /** @type {number[]} */ (deal?.data?.tiles ?? []);
+  const pool = sorted.slice();
+  const labels = String(script.hands?.[viewer] ?? '').split(/\s+/).filter(Boolean);
+  /** @type {number[]} */
+  const out = [];
+  for (const label of labels) {
+    const kind = kindFromLabel(label);
+    const at = pool.findIndex((id) => kindOf(id) === kind);
+    if (at < 0) return sorted.slice();
+    out.push(pool.splice(at, 1)[0]);
+  }
+  return out.concat(pool);
+}
+
+/**
+ * 莊家摸第 17 張之前的桌面（補花理牌完）：莊家少那一張，牌頭退一張。
+ * @param {Observation} obs @param {number} dealer
+ * @returns {Observation}
+ */
+function beforeDealerDraw(obs, dealer) {
+  const w = obs.wall;
+  return {
+    ...obs,
+    phase: 'deal',
+    wall: { ...w, head: w.head - 1, remaining: w.remaining + 1, drawable: w.drawable + 1 },
+    seats: obs.seats.map((s) => (s.seat === dealer ? { ...s, concealedCount: s.concealedCount - 1, drawn: null, hasDrawnTile: false } : s)),
+    request: null,
+  };
 }
 
 /**
