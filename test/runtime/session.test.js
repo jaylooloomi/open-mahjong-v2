@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { HeuristicBot } from '../../src/ai/bots.js';
+import { Match } from '../../src/core/match.js';
+import { buildWall } from '../../src/core/wall.js';
+import { createRules } from '../../src/core/rules.js';
+import { InvariantAuditor } from '../../src/runtime/auditor.js';
+import { MemoryEventLog } from '../../src/runtime/event-log.js';
+import { HumanController, HumanSeatAgent } from '../../src/runtime/human.js';
+import { ImmediateScheduler } from '../../src/runtime/scheduler.js';
+import { Session } from '../../src/runtime/session.js';
+import { waitFor } from './fake-clock.js';
+
+/** 記錄收到幾格畫面的假畫面 */
+class RecordingView {
+  constructor(name) {
+    this.name = name;
+    this.frames = 0;
+    this.events = 0;
+    this.last = null;
+  }
+  present(frame, events) {
+    this.frames++;
+    this.events += events.length;
+    this.last = frame;
+  }
+}
+
+const BASE_CONFIG = {
+  mode: 'headless', seed: 'session-test', humanSeat: null, viewer: -1, matchLimit: 1,
+  settlementSeconds: 0, matchEndSeconds: 0, autoPlay: false, speed: 1, rules: { rounds: 1 },
+};
+
+/**
+ * 直接用建構參數組裝 Session（不經過 profiles，證明 Session 只依賴注入的介面）。
+ * 兩個模式都用不停頓的排程器，讓測試跑得快。
+ */
+function build({ config = {}, withHuman = false } = {}) {
+  const cfg = { ...BASE_CONFIG, ...config };
+  const views = { rendered: new RecordingView('rendered'), headless: new RecordingView('headless') };
+  const schedulers = { rendered: new ImmediateScheduler(), headless: new ImmediateScheduler() };
+  const log = new MemoryEventLog();
+  const bots = [0, 1, 2, 3].map((seat) => new HeuristicBot({ name: `bot${seat}`, seed: `bot-${seat}` }));
+  let session = null;
+  let human = null;
+  let humanAgent = null;
+  const agents = bots.slice();
+  if (withHuman) {
+    human = new HumanController({ seat: 0, turnSeconds: 0, claimSeconds: 0 });
+    humanAgent = new HumanSeatAgent({ controller: human, fallback: bots[0], isManual: () => session.isManual() });
+    agents[0] = humanAgent;
+  }
+  session = new Session({
+    createMatch: ({ seed, rules, startingDealer = null, wallOrders = [] }) => new Match({ rules: createRules(rules), seed, startingDealer, wallOrders }),
+    agents,
+    modeProvider: (mode) => ({ view: views[mode], scheduler: schedulers[mode] }),
+    eventLog: log,
+    clock: { now: () => performance.now(), setTimeout, clearTimeout },
+    config: cfg,
+    human,
+    humanAgent,
+    auditor: new InvariantAuditor(),
+  });
+  return { session, views, log, human };
+}
+
+test('無畫面：四家電腦跑完指定將數，輸贏總和為 0，不變量全程成立', async () => {
+  const { session, views, log } = build({ config: { matchLimit: 2 } });
+  await session.start();
+  const { stats } = session.status();
+  assert.equal(stats.matches, 2);
+  assert.ok(stats.hands >= 8, `至少 8 局，實際 ${stats.hands}`);
+  assert.equal(stats.totals.reduce((a, b) => a + b, 0), 0);
+  assert.equal(stats.wins.reduce((a, b) => a + b, 0) + stats.draws, stats.hands);
+  assert.ok(stats.wins.reduce((a, b) => a + b, 0) > 0, '應該有人胡牌');
+  assert.ok(views.headless.frames > 0);
+  assert.equal(views.rendered.frames, 0);
+  const records = log.lines.map((line) => JSON.parse(line));
+  assert.equal(records.filter((r) => r.t === 'matchEnd').length, 2);
+  assert.equal(records.filter((r) => r.t === 'handEnd').length, stats.hands);
+  assert.equal(session.auditor.hands, stats.hands);
+});
+
+test('同一個種子得到完全相同的紀錄', async () => {
+  const a = build();
+  const b = build();
+  await a.session.start();
+  await b.session.start();
+  assert.ok(a.log.size > 100);
+  assert.equal(a.log.toNdjson(), b.log.toNdjson());
+  const c = build({ config: { seed: 'another-seed' } });
+  await c.session.start();
+  assert.notEqual(a.log.toNdjson(), c.log.toNdjson());
+});
+
+/** 人類座位：出牌打剛摸的牌，其餘放棄 */
+function simpleHumanMove(human) {
+  const req = human.active.req;
+  if (req.kind !== 'turn') return { type: 'pass' };
+  const drawn = human.active.obs.seats[0].drawn;
+  return req.options.find((o) => o.type === 'discard' && !o.ready && o.tile === drawn)
+    ?? req.options.find((o) => o.type === 'discard' && !o.ready);
+}
+
+test('有畫面中途切到無畫面：電腦接手人類座位、牌局不重開；再切回來由人類繼續', async () => {
+  const { session, views, human, log } = build({ config: { mode: 'rendered', humanSeat: 0, viewer: 0, rules: { rounds: 2 } }, withHuman: true });
+  const done = session.start();
+  // 有畫面：等人類決定，手動打幾步
+  for (let i = 0; i < 3; i++) {
+    await waitFor(() => human.waiting);
+    const frame = views.rendered.last;
+    assert.equal(frame.ui.mode, 'rendered');
+    assert.equal(frame.observation.viewer, 0);
+    assert.ok(frame.observation.seats[0].hand, '看得到自己的手牌');
+    assert.equal(frame.observation.seats[1].hand, null, '看不到別人的手牌');
+    session.act(simpleHumanMove(human));
+  }
+  await waitFor(() => human.waiting);
+  const match = session.match;
+  const handNumber = match.handNumber;
+  const renderedFrames = views.rendered.frames;
+  const humanDecisions = log.lines.filter((l) => l.includes('"t":"decision"') && l.includes('"seat":0')).length;
+
+  session.setMode('headless');
+  assert.equal(session.mode, 'headless');
+  await waitFor(() => views.headless.frames > 20);
+  assert.equal(session.match, match, '同一將');
+  assert.ok(session.match.handNumber >= handNumber);
+  assert.equal(views.headless.last.ui.mode, 'headless');
+  assert.equal(views.headless.last.observation.seats[0].autoPlay, true);
+
+  session.setMode('rendered');
+  await waitFor(() => human.waiting);
+  assert.ok(views.rendered.frames > renderedFrames, '切回來會重畫');
+  assert.equal(session.status().stats.matches, 0, '仍是同一將');
+  session.act(simpleHumanMove(human));
+  session.setAutoPlay(true);
+  await done;
+  const { stats } = session.status();
+  assert.equal(stats.matches, 1);
+  assert.equal(stats.totals.reduce((a, b) => a + b, 0), 0);
+  const after = log.lines.filter((l) => l.includes('"t":"decision"') && l.includes('"seat":0')).length;
+  assert.ok(after > humanDecisions);
+});
+
+test('暫停會停在下一步之前；單步只前進一輪決定；newMatch 換種子重開', async () => {
+  const { session } = build({ config: { matchLimit: null } });
+  session.pause();
+  const running = session.start();
+  await waitFor(() => session.match?.hand && session.gate.waiters.length === 1);
+  const before = session.status().stats.decisions;
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(session.status().stats.decisions, before);
+  session.step();
+  await waitFor(() => session.gate.waiters.length === 1 && session.status().stats.decisions > before);
+  const stepped = session.status().stats.decisions - before;
+  assert.ok(stepped >= 1 && stepped <= 3, `單步前進 ${stepped} 個決定`);
+  assert.equal(session.status().paused, true);
+
+  const restarted = session.newMatch({ seed: 'fresh-seed' });
+  await waitFor(() => session.match?.seed === 'fresh-seed' && session.status().stats.hands >= 1);
+  await session.stop();
+  await running;
+  await restarted;
+  assert.equal(session.status().running, false);
+});
+
+test('Session 不依賴具體畫面：切到沒有註冊的模式會丟錯且狀態不變', () => {
+  const log = new MemoryEventLog();
+  const session = new Session({
+    createMatch: ({ seed, rules }) => new Match({ rules: createRules(rules), seed }),
+    agents: [0, 1, 2, 3].map(() => new HeuristicBot()),
+    modeProvider: (mode) => {
+      if (mode !== 'headless') throw new Error('這個環境沒有註冊有畫面模式');
+      return { view: new RecordingView('headless'), scheduler: new ImmediateScheduler() };
+    },
+    eventLog: log,
+    clock: { now: () => 0, setTimeout, clearTimeout },
+    config: BASE_CONFIG,
+  });
+  assert.throws(() => session.setMode('rendered'), /沒有註冊有畫面模式/);
+  assert.equal(session.mode, 'headless');
+});
+
+test('stop() 之後再 start() 從同一局接著打，不會重開或重複結算', async () => {
+  const { session, log } = build({ config: { matchLimit: 1 } });
+  const running = session.start();
+  await waitFor(() => session.status().stats.decisions > 30);
+  await session.stop();
+  await running;
+  const match = session.match;
+  const handNumber = match.handNumber;
+  const handsDone = session.status().stats.hands;
+  await session.start();
+  assert.equal(session.match, match);
+  assert.ok(match.handNumber >= handNumber);
+  const { stats } = session.status();
+  assert.equal(stats.matches, 1);
+  const handEnds = log.lines.filter((l) => l.includes('"t":"handEnd"')).length;
+  assert.equal(handEnds, stats.hands);
+  assert.ok(stats.hands >= handsDone);
+  assert.equal(stats.totals.reduce((a, b) => a + b, 0), 0);
+});
+
+test('固定牌序：莊家第一張就自摸，人類看到「自摸」按鈕，按下後結算為天胡', async () => {
+  const { session, human, views } = build({ config: { mode: 'rendered', humanSeat: 0, viewer: 0, matchLimit: null }, withHuman: true });
+  const wall = buildWall({ dealer: 0, hands: ['1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 4p 5p 6p 9s'], draws: '9s', seed: 'heaven' });
+  const running = session.newMatch({ seed: 'heaven', scenario: { startingDealer: 0, wallOrders: [wall] } });
+  await waitFor(() => human.waiting);
+  assert.equal(human.ui.buttons.win, true);
+  assert.equal(human.ui.buttons.winLabel, '自摸');
+  assert.equal(views.rendered.last.ui.buttons.win, true);
+  human.handleHit({ kind: 'button', button: 'win' });
+  await waitFor(() => session.match.history.length >= 1);
+  const result = session.match.history[0];
+  assert.equal(result.type, 'win');
+  assert.equal(result.winner, 0);
+  assert.equal(result.winType, 'tsumo');
+  assert.equal(result.tai, 24, '天胡 24 台');
+  await session.stop();
+  await running;
+});

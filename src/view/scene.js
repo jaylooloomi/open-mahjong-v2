@@ -1,0 +1,1100 @@
+// @ts-check
+/**
+ * 畫面層的核心：把 Frame（牌局觀察 + 介面狀態）轉成「繪圖指令清單」與「點擊區域」。
+ * 純函式，不碰 DOM 或 canvas，可在 Node 測試。畫布繪製只照這份清單畫，
+ * 因此 groundTruth() 回傳的座標與實際像素一致。
+ *
+ * 規則：
+ *   - 蓋著的牌（kind = null）不帶牌種，也不帶 tileId。
+ *   - 被吃碰槓胡拿走的捨牌不畫在牌河（牌已移到對方的副露），牌河後面的牌往前補。
+ */
+import { LABELS, NAMES, WIND_NAMES, kindOf } from '../core/tiles.js';
+import * as L from './layout.js';
+import { THEME } from './theme.js';
+
+/** @typedef {import('../core/contracts.js').Frame} Frame */
+/** @typedef {import('../core/contracts.js').Observation} Observation */
+/** @typedef {import('../core/contracts.js').UiState} UiState */
+/** @typedef {import('../core/contracts.js').SeatView} SeatView */
+/** @typedef {import('../core/contracts.js').MeldView} MeldView */
+/** @typedef {import('../core/contracts.js').HitTarget} HitTarget */
+/** @typedef {import('../core/contracts.js').HandResult} HandResult */
+
+/**
+ * @typedef {{type:string, label:string, area:string, seat:number|null, index:number, enabled?:boolean}} GroundTruthTag
+ * @typedef {{[key:string]: any, type:string, gt?:GroundTruthTag}} SceneItem
+ * @typedef {({shape:'rect', x:number, y:number, w:number, h:number} | {shape:'circle', cx:number, cy:number, r:number}) & {target: HitTarget}} HitRegion
+ * @typedef {{width:number, height:number, items:SceneItem[], hits:HitRegion[]}} Scene
+ * @typedef {{x:number, y:number, w:number, h:number}} Rect
+ */
+
+const fmt = (/** @type {number} */ n) => Math.round(n).toLocaleString('en-US');
+const signed = (/** @type {number} */ n) => (n > 0 ? '+' : n < 0 ? '-' : '') + fmt(Math.abs(n));
+const totalRemaining = (/** @type {{waits:Array<{remaining:number}>}} */ c) => c.waits.reduce((s, w) => s + w.remaining, 0);
+
+const WIN_TITLES = Object.freeze({ tsumo: '自摸', ron: '胡牌', robKong: '搶槓胡', eightFlowers: '八仙過海', robFlower: '七搶一' });
+const LOSER_VERBS = Object.freeze({ ron: '放槍', robKong: '被搶槓', robFlower: '被搶花' });
+
+/**
+ * @param {Frame} frame
+ * @returns {Scene}
+ */
+export function buildScene(frame) {
+  return new SceneBuilder(frame).build();
+}
+
+/** 圈局文字，例如「東風南局」。 */
+export function roundLabel(/** @type {{roundWind:number, roundHand:number}} */ match) {
+  return `${WIND_NAMES[match.roundWind] ?? '?'}風${WIND_NAMES[match.roundHand] ?? '?'}局`;
+}
+
+/**
+ * 畫面上每個可見的牌、按鈕、剩餘牌數與倒數，連同邏輯座標（供影像辨識工具比對）。
+ * @param {Scene} scene
+ */
+export function groundTruth(scene) {
+  /** @type {Array<GroundTruthTag & {bounds:number[]}>} */
+  const out = [];
+  for (const item of scene.items) {
+    if (!item.gt) continue;
+    out.push({ ...item.gt, bounds: boundsOf(item).map((v) => Math.round(v * 100) / 100) });
+  }
+  return out;
+}
+
+/** @param {SceneItem} item */
+export function boundsOf(item) {
+  if (item.type === 'circle') return [item.cx - item.r, item.cy - item.r, item.r * 2, item.r * 2];
+  return [item.x, item.y, item.w, item.h];
+}
+
+/**
+ * 結算明細與付款說明。
+ * 莊家台（莊家 1 台、連 N 拉 N 共 2N 台）只加在莊家有參與的那筆付款：
+ * 每一筆都有莊家（莊家胡，或莊家放槍）時列進明細並算進合計；
+ * 閒家自摸時只有莊家那筆多付，明細不列，在付款說明寫出差額。
+ * @param {HandResult} result
+ * @param {import('../core/contracts.js').MatchView} match
+ * @returns {{rows: Array<{name:string, tai:number}>, total: number, payLine: string}}
+ */
+export function settlementSummary(result, match) {
+  const rows = [...(result.items ?? [])];
+  const pays = result.payments ?? [];
+  const dealerTai = result.dealerTai ?? 0;
+  const withDealer = pays.filter((p) => p.tai > result.tai);
+  const dealerInAll = dealerTai > 0 && pays.length > 0 && withDealer.length === pays.length;
+  if (dealerInAll) {
+    const streak = Math.max(0, Math.round((dealerTai - 1) / 2));
+    rows.push({ name: '莊家', tai: dealerTai - 2 * streak });
+    if (streak > 0) rows.push({ name: `連${streak}拉${streak}`, tai: 2 * streak });
+  }
+  const total = dealerInAll ? result.tai + dealerTai : result.tai;
+  const nameOf = (/** @type {number} */ s) => match.names?.[s] ?? `座位${s}`;
+  const formula = (/** @type {import('../core/contracts.js').Payment} */ p) => `${fmt(match.base)}＋${p.tai}台×${fmt(match.perTai)}＝${fmt(p.amount)}`;
+  let payLine = '';
+  if (pays.length === 1) {
+    payLine = `${nameOf(pays[0].from)}支付 ${formula(pays[0])}`;
+  } else if (pays.length > 1 && (withDealer.length === 0 || dealerInAll)) {
+    payLine = `三家各付 ${formula(pays[0])}`;
+  } else if (pays.length > 1) {
+    const dealerPay = withDealer[0];
+    const other = pays.find((p) => p.tai === result.tai) ?? pays[0];
+    payLine = `莊家付 ${fmt(dealerPay.amount)}（多 ${dealerPay.tai - result.tai} 台莊家台），閒家各付 ${fmt(other.amount)}`;
+  }
+  return { rows, total, payLine };
+}
+
+class SceneBuilder {
+  /** @param {Frame} frame */
+  constructor(frame) {
+    this.obs = frame.observation;
+    this.ui = frame.ui;
+    this.viewer = this.obs.viewer;
+    /** @type {SceneItem[]} */
+    this.items = [];
+    /** @type {HitRegion[]} */
+    this.hits = [];
+    this.selectable = new Set(this.ui.selectableTiles ?? []);
+    this.candidates = new Map((this.ui.readyCandidates ?? []).map((c) => [c.tile, c]));
+    this.maxCandidate = Math.max(0, ...[...this.candidates.values()].map(totalRemaining));
+    this.active = this.obs.phase !== 'end' && this.obs.phase !== 'deal' ? this.obs.turnSeat : -1;
+  }
+
+  /** @returns {Scene} */
+  build() {
+    this.push({ type: 'background' });
+    this.topBar();
+    this.statusBar();
+    if (this.ui.mode === 'headless') {
+      // 無畫面模式：不畫牌桌（也就沒有牌的點擊區），只留頂列、狀態列、提示與面板
+      this.headlessOverlay();
+      this.panels();
+      this.topBarHits();
+      return { width: L.WIDTH, height: L.HEIGHT, items: this.items, hits: this.hits };
+    }
+    this.badges();
+    this.rivers();
+    this.flowers();
+    this.racks();
+    this.activeLine();
+    this.claimSpotlight();
+    this.timer();
+    this.actionBar();
+    this.variants();
+    this.bottomMelds();
+    this.bottomHand();
+    this.waitPreview();
+    this.toast();
+    this.pauseIndicator();
+    this.panels();
+    this.topBarHits();
+    return { width: L.WIDTH, height: L.HEIGHT, items: this.items, hits: this.hits };
+  }
+
+  panels() {
+    if (this.ui.settlement) this.settlementPanel(this.ui.settlement.result, this.ui.settlement.countdown);
+    if (this.ui.showScoreboard) this.scoreboardPanel();
+    if (this.ui.showSettings) this.settingsPanel();
+  }
+
+  // ── 基本工具 ──────────────────────────────────────────────────────
+
+  /** @param {SceneItem} item */
+  push(item) {
+    this.items.push(item);
+    return item;
+  }
+
+  /**
+   * @param {{shape:'rect', x:number, y:number, w:number, h:number} | {shape:'circle', cx:number, cy:number, r:number}} region
+   * @param {HitTarget} target
+   */
+  hit(region, target) {
+    this.hits.push(/** @type {HitRegion} */ ({ ...region, target }));
+  }
+
+  /** @param {number} position */
+  seatAt(position) {
+    return this.obs.seats[L.seatAtPosition(position, this.viewer)];
+  }
+
+  /** @param {number} seat */
+  positionOf(seat) {
+    return L.relativePosition(seat, this.viewer);
+  }
+
+  /**
+   * @param {Rect} r
+   * @param {number|null} id 實體牌 id；null = 看不到
+   * @param {string} style stand | flat | back | sideLeft | sideRight
+   * @param {{edge?:number, area:string, seat?:number|null, index?:number, faceDown?:boolean, dim?:boolean, outline?:string|null, rotation?:number}} o
+   */
+  tile(r, id, style, o) {
+    const faceUp = id != null && !o.faceDown;
+    const kind = faceUp ? kindOf(/** @type {number} */ (id)) : null;
+    /** @type {SceneItem} */
+    const item = { type: 'tile', x: r.x, y: r.y, w: r.w, h: r.h, kind, style, edge: o.edge ?? 0 };
+    if (faceUp) item.tileId = id;
+    if (o.dim) item.dim = true;
+    if (o.outline) item.outline = o.outline;
+    if (o.rotation) item.rotation = o.rotation;
+    item.gt = { type: 'tile', label: kind == null ? 'back' : LABELS[kind], area: o.area, seat: o.seat ?? null, index: o.index ?? 0 };
+    return this.push(item);
+  }
+
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {string} text
+   * @param {{size?:number, color?:string, align?:CanvasTextAlign, baseline?:CanvasTextBaseline, weight?:string|number, family?:'ui'|'tile', stroke?:string, strokeWidth?:number, maxWidth?:number, alpha?:number}} [o]
+   */
+  text(x, y, text, o = {}) {
+    return this.push({
+      type: 'text', x, y, text,
+      size: o.size ?? 16,
+      color: o.color ?? THEME.panel.text,
+      align: o.align ?? 'left',
+      baseline: o.baseline ?? 'middle',
+      weight: o.weight ?? 'normal',
+      family: o.family ?? 'ui',
+      ...(o.stroke ? { stroke: o.stroke, strokeWidth: o.strokeWidth ?? 3 } : {}),
+      ...(o.maxWidth ? { maxWidth: o.maxWidth } : {}),
+      ...(o.alpha != null ? { alpha: o.alpha } : {}),
+    });
+  }
+
+  /**
+   * 小膠囊標籤。
+   * @param {number} x
+   * @param {number} y
+   * @param {string} label
+   * @param {string} fill
+   * @param {string} [color]
+   * @param {number} [size]
+   */
+  chip(x, y, label, fill, color = '#1b1205', size = 12) {
+    const w = Math.max(22, label.length * size + 10);
+    const h = size + 8;
+    this.push({ type: 'roundRect', x, y, w, h, r: h / 2, fill, stroke: 'rgba(0,0,0,0.35)', lineWidth: 1 });
+    this.text(x + w / 2, y + h / 2 + 0.5, label, { size, color, align: 'center', weight: 'bold' });
+    return w;
+  }
+
+  // ── 頂列與狀態列 ──────────────────────────────────────────────────
+
+  topBar() {
+    const T = L.TOP_BAR;
+    const P = THEME.panel;
+    this.push({
+      type: 'rect', x: 0, y: 0, w: L.WIDTH, h: T.height,
+      fill: { kind: 'linear', x0: 0, y0: 0, x1: 0, y1: T.height, stops: [[0, 'rgba(2,10,14,0.82)'], [1, 'rgba(2,10,14,0)']] },
+    });
+    // 暫停
+    const p = T.pause;
+    this.push({ type: 'roundRect', x: p.x, y: p.y, w: p.w, h: p.h, r: 10, fill: 'rgba(30,44,54,0.92)', stroke: 'rgba(212,168,75,0.55)', lineWidth: 1.2 });
+    this.push({ type: 'icon', name: this.ui.paused ? 'play' : 'pause', cx: p.x + p.w / 2, cy: p.y + p.h / 2, size: 16, color: P.text });
+    this.push({ type: 'rect', x: p.x, y: p.y, w: p.w, h: p.h, fill: 'rgba(0,0,0,0)', gt: { type: 'button', label: this.ui.paused ? '繼續' : '暫停', area: 'topBar', seat: null, index: 0, enabled: true } });
+    // 代打
+    const a = T.autoPlay;
+    const on = this.ui.autoPlay;
+    this.push({
+      type: 'roundRect', x: a.x, y: a.y, w: a.w, h: a.h, r: 10,
+      fill: on ? { kind: 'linear', x0: 0, y0: a.y, x1: 0, y1: a.y + a.h, stops: [[0, '#ffd27a'], [1, '#e08a1e']] } : 'rgba(30,44,54,0.92)',
+      stroke: on ? '#fff1c9' : 'rgba(212,168,75,0.55)', lineWidth: 1.2,
+      gt: { type: 'button', label: '代打', area: 'topBar', seat: null, index: 1, enabled: true },
+    });
+    this.push({ type: 'circle', cx: a.x + 16, cy: a.y + a.h / 2, r: 5, fill: on ? '#1d7a3e' : 'rgba(255,255,255,0.25)' });
+    this.text(a.x + 52, a.y + a.h / 2 + 1, '代打', { size: 18, weight: 'bold', align: 'center', color: on ? '#2a1600' : P.text });
+    // 戰況
+    const s = T.scoreboard;
+    this.push({
+      type: 'roundRect', x: s.x, y: s.y, w: s.w, h: s.h, r: 10, fill: 'rgba(30,44,54,0.92)',
+      stroke: this.ui.showScoreboard ? THEME.accent.mint : 'rgba(212,168,75,0.55)', lineWidth: this.ui.showScoreboard ? 2 : 1.2,
+      gt: { type: 'button', label: '戰況', area: 'topBar', seat: null, index: 2, enabled: true },
+    });
+    this.text(s.x + s.w / 2, s.y + s.h / 2 + 1, '戰況', { size: 18, weight: 'bold', align: 'center' });
+    // 標題
+    const seed = String(this.obs.match.seed ?? '');
+    this.text(L.WIDTH / 2, T.titleY, `十六張麻將沙盒${seed ? ` · 種子 ${seed.length > 18 ? `${seed.slice(0, 18)}…` : seed}` : ''}`, {
+      size: 13, align: 'center', color: 'rgba(238,242,245,0.78)',
+    });
+    // 剩餘牌數
+    const c = T.counter;
+    this.push({ type: 'roundRect', x: c.x, y: c.y, w: c.w, h: c.h, r: 10, fill: 'rgba(8,24,30,0.9)', stroke: 'rgba(95,215,255,0.55)', lineWidth: 1.2 });
+    this.push({ type: 'tile', x: c.x + 10, y: c.y + 8, w: 17, h: 24, kind: null, style: 'back', edge: 3 });
+    this.push({
+      type: 'text', x: c.x + 56, y: c.y + c.h / 2 + 1, text: String(this.obs.wall.drawable), size: 23, color: THEME.accent.cyan,
+      align: 'center', baseline: 'middle', weight: 'bold', family: 'ui',
+    });
+    this.push({ type: 'rect', x: c.x, y: c.y, w: c.w, h: c.h, fill: 'rgba(0,0,0,0)', gt: { type: 'counter', label: String(this.obs.wall.drawable), area: 'topBar', seat: null, index: 0 } });
+    // 設定、畫面模式
+    const g = T.settings;
+    this.push({ type: 'circle', cx: g.cx, cy: g.cy, r: g.r, fill: 'rgba(30,44,54,0.92)', stroke: 'rgba(212,168,75,0.55)', lineWidth: 1.2, gt: { type: 'button', label: '設定', area: 'topBar', seat: null, index: 3, enabled: true } });
+    this.push({ type: 'icon', name: 'gear', cx: g.cx, cy: g.cy, size: 22, color: P.text });
+    const m = T.mode;
+    const rendered = this.ui.mode !== 'headless';
+    this.push({
+      type: 'circle', cx: m.cx, cy: m.cy, r: m.r, fill: rendered ? 'rgba(30,44,54,0.92)' : 'rgba(120,40,40,0.92)',
+      stroke: rendered ? 'rgba(212,168,75,0.55)' : '#ff8a80', lineWidth: 1.2,
+      gt: { type: 'button', label: rendered ? '有畫面' : '無畫面', area: 'topBar', seat: null, index: 4, enabled: true },
+    });
+    this.push({ type: 'icon', name: rendered ? 'eye' : 'eyeOff', cx: m.cx, cy: m.cy, size: 22, color: P.text });
+  }
+
+  topBarHits() {
+    const T = L.TOP_BAR;
+    this.hit({ shape: 'rect', ...T.pause }, { kind: 'top', id: 'pause' });
+    this.hit({ shape: 'rect', ...T.autoPlay }, { kind: 'top', id: 'autoPlay' });
+    this.hit({ shape: 'rect', ...T.scoreboard }, { kind: 'top', id: 'scoreboard' });
+    this.hit({ shape: 'circle', cx: T.settings.cx, cy: T.settings.cy, r: T.settings.r + 3 }, { kind: 'top', id: 'settings' });
+    this.hit({ shape: 'circle', cx: T.mode.cx, cy: T.mode.cy, r: T.mode.r + 3 }, { kind: 'top', id: 'mode' });
+  }
+
+  statusBar() {
+    const S = L.STATUS_BAR;
+    const P = THEME.panel;
+    const match = this.obs.match;
+    const me = this.seatAt(0);
+    this.push({
+      type: 'rect', x: 0, y: S.y, w: L.WIDTH, h: S.h,
+      fill: { kind: 'linear', x0: 0, y0: S.y, x1: 0, y1: S.y + S.h, stops: [[0, 'rgba(4,12,16,0.86)'], [1, 'rgba(2,6,9,0.96)']] },
+    });
+    this.push({ type: 'line', x1: 0, y1: S.y + 0.5, x2: L.WIDTH, y2: S.y + 0.5, stroke: 'rgba(212,168,75,0.45)', lineWidth: 1 });
+    const cy = S.y + S.h / 2 + 1;
+    this.text(18, cy, `${roundLabel(match)}  ${fmt(match.base)}底${fmt(match.perTai)}台`, { size: 18, weight: 'bold' });
+    const myScore = me ? match.scores[me.seat] ?? 0 : 0;
+    this.text(330, cy, '籌碼', { size: 14, color: P.muted });
+    this.text(368, cy, fmt(match.startingChips + myScore), { size: 18, weight: 'bold', color: P.gold });
+    this.text(530, cy, '本將', { size: 14, color: P.muted });
+    this.text(568, cy, signed(myScore), { size: 18, weight: 'bold', color: myScore > 0 ? P.positive : myScore < 0 ? P.negative : P.text });
+    this.text(700, cy, `第 ${match.handNumber} 局`, { size: 16 });
+    if (match.dealerStreak > 0) this.text(790, cy, `連莊 ${match.dealerStreak}`, { size: 14, color: P.muted });
+    this.text(870, cy, `速度 ${this.ui.speedLabel ?? ''}`, { size: 14, color: P.muted });
+    if (me) {
+      let x = 1052;
+      if (me.ready?.declared) {
+        x -= 34;
+        this.chip(x, S.y + 11, me.ready.earth ? '地聽' : '聽', THEME.accent.amber, '#2a1600', 12);
+      }
+      if (me.isDealer) {
+        x -= 30;
+        this.chip(x, S.y + 11, '莊', '#ff6f61', '#fff', 12);
+      }
+      const b = S.windBadge;
+      this.push({
+        type: 'roundRect', x: b.x, y: b.y, w: b.w, h: b.h, r: 8,
+        fill: { kind: 'linear', x0: 0, y0: b.y, x1: 0, y1: b.y + b.h, stops: [[0, '#2f8f84'], [1, '#14524b']] },
+        stroke: THEME.panel.border, lineWidth: 1.2,
+      });
+      this.text(b.x + b.w / 2, b.y + b.h / 2 + 1, `門風${WIND_NAMES[me.wind]}`, { size: 16, weight: 'bold', align: 'center' });
+    }
+  }
+
+  // ── 座位徽章 ──────────────────────────────────────────────────────
+
+  badges() {
+    const P = THEME.panel;
+    for (const position of [1, 2, 3]) {
+      const seat = this.seatAt(position);
+      const b = L.BADGES[position];
+      if (!seat || !b) continue;
+      const active = this.active === seat.seat;
+      if (active) {
+        this.push({ type: 'circle', cx: b.cx, cy: b.cy, r: b.r + 7, fill: 'rgba(111,242,200,0.18)', stroke: THEME.accent.mint, lineWidth: 3 });
+      }
+      this.push({
+        type: 'circle', cx: b.cx, cy: b.cy, r: b.r,
+        fill: { kind: 'radial', x0: b.cx - 8, y0: b.cy - 10, r0: 4, x1: b.cx, y1: b.cy, r1: b.r, stops: [[0, '#3a5566'], [1, '#14222c']] },
+        stroke: P.border, lineWidth: 2,
+      });
+      this.text(b.cx, b.cy + 1, WIND_NAMES[seat.wind], { size: 26, weight: 'bold', align: 'center', family: 'tile', color: '#f6e7c1' });
+      const score = this.obs.match.scores[seat.seat] ?? seat.score ?? 0;
+      const scoreColor = score > 0 ? P.positive : score < 0 ? P.negative : P.text;
+      /** @type {Array<[string, string, string]>} */
+      const chips = [];
+      if (seat.isDealer) chips.push([this.obs.match.dealerStreak > 0 ? `莊 連${this.obs.match.dealerStreak}` : '莊', '#ff6f61', '#fff']);
+      if (seat.ready?.declared) chips.push([seat.ready.earth ? '地聽' : '聽', THEME.accent.amber, '#2a1600']);
+      if (seat.autoPlay) chips.push(['代打', '#8fa3b0', '#10202a']);
+      if (position === 2) {
+        this.text(b.cx + b.r + 12, b.cy - 11, seat.name, { size: 16, weight: 'bold', maxWidth: 150 });
+        this.text(b.cx + b.r + 12, b.cy + 13, signed(score), { size: 15, color: scoreColor });
+        let x = b.cx - b.r - 10;
+        for (const [label, fill, color] of chips) {
+          const w = Math.max(22, label.length * 12 + 10);
+          x -= w + 4;
+          this.chip(x, b.cy - 10, label, fill, color, 12);
+        }
+      } else {
+        this.text(b.cx, b.cy + b.r + 16, seat.name, { size: 15, weight: 'bold', align: 'center', maxWidth: 120 });
+        this.text(b.cx, b.cy + b.r + 36, signed(score), { size: 14, align: 'center', color: scoreColor });
+        let x = b.cx - b.r - 4;
+        for (const [label, fill, color] of chips) {
+          const w = this.chip(x, b.cy - b.r - 22, label, fill, color, 12);
+          x += w + 4;
+        }
+      }
+    }
+  }
+
+  activeLine() {
+    const me = this.seatAt(0);
+    if (!me || this.active !== me.seat) return;
+    this.push({ type: 'rect', x: 7, y: 551, w: L.HAND.extraX + L.HAND.tileW - 7, h: 3, fill: THEME.accent.mint, alpha: 0.75 });
+  }
+
+  // ── 牌河 ──────────────────────────────────────────────────────────
+
+  rivers() {
+    /** @type {Array<{d:import('../core/contracts.js').DiscardView, spot:{x:number,y:number}, seat:number, i:number}>} */
+    const all = [];
+    for (let position = 0; position < 4; position++) {
+      const seat = this.seatAt(position);
+      if (!seat) continue;
+      const shown = seat.discards.filter((d) => !d.claimed);
+      const spots = L.riverPositions(position, shown.length, position === 0 ? seat.flowers.length : 0);
+      shown.forEach((d, i) => all.push({ d, spot: spots[i], seat: seat.seat, i }));
+    }
+    all.sort((a, b) => a.spot.y - b.spot.y);
+    const last = this.obs.lastDiscard;
+    /** @type {SceneItem[]} */
+    const marks = [];
+    for (const { d, spot, seat, i } of all) {
+      const latest = last != null && last.tile === d.tile && last.seat === seat;
+      this.tile({ x: spot.x, y: spot.y, w: L.RIVER.tileW, h: L.RIVER.tileH }, d.tile, 'flat', {
+        edge: L.RIVER.edge, area: 'river', seat, index: i, outline: latest ? 'latest' : null,
+      });
+      if (d.readyDeclared) {
+        marks.push({ type: 'circle', cx: spot.x + 30, cy: spot.y + 5, r: 8, fill: THEME.accent.amber, stroke: '#3b2300', lineWidth: 1, forTileId: d.tile });
+        marks.push({ type: 'text', x: spot.x + 30, y: spot.y + 5.5, text: '聽', size: 10, color: '#2a1600', align: 'center', baseline: 'middle', weight: 'bold', family: 'ui', forTileId: d.tile });
+      }
+      if (latest) {
+        marks.push({ type: 'triangle', cx: spot.x + L.RIVER.tileW / 2, cy: spot.y - 7, size: 9, dir: 'down', fill: THEME.tile.latest, stroke: '#073b4c', forTileId: d.tile });
+      }
+    }
+    for (const m of marks) this.push(m);
+  }
+
+  // ── 花牌 ──────────────────────────────────────────────────────────
+
+  flowers() {
+    for (let position = 0; position < 4; position++) {
+      const seat = this.seatAt(position);
+      if (!seat) continue;
+      seat.flowers.forEach((id, i) => {
+        if (position === 0) {
+          this.tile(L.bottomFlowerRect(i), id, 'flat', { edge: L.FLOWER.edge, area: 'flower', seat: seat.seat, index: i });
+        } else {
+          this.tile(L.opponentFlowerRect(position, i), id, 'flat', { edge: 4, area: 'flower', seat: seat.seat, index: i });
+        }
+      });
+    }
+  }
+
+  // ── 對手牌架 ──────────────────────────────────────────────────────
+
+  racks() {
+    for (const position of [L.POSITION.TOP, L.POSITION.LEFT, L.POSITION.RIGHT]) {
+      const seat = this.seatAt(position);
+      if (seat) this.rack(position, seat);
+    }
+  }
+
+  /**
+   * @param {SeatView} seat
+   * @param {number} capacity
+   */
+  splitConcealed(seat, capacity) {
+    /** @type {(number|null)[]} */
+    let main;
+    let hasExtra = false;
+    /** @type {number|null} */
+    let extra = null;
+    if (Array.isArray(seat.hand)) {
+      main = [...seat.hand];
+      if (seat.drawn != null) {
+        hasExtra = true;
+        extra = seat.drawn;
+      } else if (main.length > capacity) {
+        hasExtra = true;
+        extra = /** @type {number} */ (main.pop());
+      } else if (seat.hasDrawnTile && main.length > 0 && seat.concealedCount > main.length) {
+        hasExtra = true;
+      }
+    } else {
+      const total = Math.max(0, seat.concealedCount);
+      hasExtra = total > 0 && (seat.hasDrawnTile || total > capacity);
+      main = new Array(Math.max(0, hasExtra ? total - 1 : total)).fill(null);
+    }
+    return { main, hasExtra, extra };
+  }
+
+  /**
+   * @param {number} position
+   * @param {SeatView} seat
+   */
+  rack(position, seat) {
+    const capacity = L.bottomHandCapacity(seat.melds.length);
+    const { main, hasExtra, extra } = this.splitConcealed(seat, capacity);
+    /** @type {Array<{z:number, rect:Rect, id:number|null, style:string, edge:number, area:string, index:number, rotation?:number, faceDown?:boolean}>} */
+    const specs = [];
+    const start = 17 - main.length;
+    main.forEach((id, j) => specs.push(this.rackConcealedSpec(position, start + j, id, j)));
+    if (hasExtra) specs.push(this.rackConcealedSpec(position, position === L.POSITION.TOP ? 17 : L.SIDE_RACK.extraT, extra, main.length));
+    seat.melds.forEach((meld, k) => specs.push(...this.rackMeldSpecs(position, k, meld)));
+    if (position !== L.POSITION.TOP) specs.sort((a, b) => a.z - b.z);
+    for (const s of specs) {
+      this.tile(s.rect, s.id, s.style, { edge: s.edge, area: s.area, seat: seat.seat, index: s.index, rotation: s.rotation, faceDown: s.faceDown });
+    }
+  }
+
+  /**
+   * @param {number} position
+   * @param {number} t
+   * @param {number|null} id
+   * @param {number} index
+   */
+  rackConcealedSpec(position, t, id, index) {
+    const r = L.rackSlot(position, t);
+    if (position === L.POSITION.TOP) {
+      if (id != null) return { z: r.cy, rect: { x: r.x, y: r.y + 4, w: r.w, h: r.h - 4 }, id, style: 'flat', edge: 5, area: 'rack', index };
+      return { z: r.cy, rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id: null, style: 'back', edge: 5, area: 'rack', index };
+    }
+    if (id != null) {
+      return { z: r.cy, rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id, style: 'flat', edge: 3, area: 'rack', index, rotation: position === L.POSITION.LEFT ? Math.PI / 2 : -Math.PI / 2 };
+    }
+    return { z: r.cy, rect: { x: r.x, y: r.y, w: r.w, h: r.h }, id: null, style: position === L.POSITION.LEFT ? 'sideLeft' : 'sideRight', edge: 0, area: 'rack', index };
+  }
+
+  /**
+   * @param {number} position
+   * @param {number} k
+   * @param {MeldView} meld
+   */
+  rackMeldSpecs(position, k, meld) {
+    const isKong = meld.type === 'kong';
+    const concealedKong = isKong && meld.kong === 'concealed';
+    /** @type {Array<{z:number, rect:Rect, id:number|null, style:string, edge:number, area:string, index:number, faceDown?:boolean}>} */
+    const out = [];
+    if (position === L.POSITION.TOP) {
+      const xs = [L.rackSlot(position, 3 * k + 2).x, L.rackSlot(position, 3 * k + 1).x, L.rackSlot(position, 3 * k).x];
+      for (let j = 0; j < 3; j++) {
+        out.push({ z: 0, rect: { x: xs[j], y: 174, w: 24, h: 38 }, id: meld.tiles[j] ?? null, style: 'flat', edge: 5, area: 'meld', index: k * 4 + j, faceDown: concealedKong });
+      }
+      if (isKong) out.push({ z: 0, rect: { x: xs[1], y: 162, w: 24, h: 38 }, id: meld.tiles[3] ?? null, style: 'flat', edge: 5, area: 'meld', index: k * 4 + 3 });
+      return out;
+    }
+    const c = L.rackMeldCenter(position, k);
+    const w = 19 * c.scale;
+    const h = 25 * c.scale;
+    const pitch = w + 1;
+    const x0 = c.cx - (3 * w + 2) / 2;
+    const y = c.cy - h / 2;
+    for (let j = 0; j < 3; j++) {
+      out.push({ z: c.cy, rect: { x: x0 + j * pitch, y, w, h }, id: meld.tiles[j] ?? null, style: 'flat', edge: 3, area: 'meld', index: k * 4 + j, faceDown: concealedKong });
+    }
+    if (isKong) out.push({ z: c.cy + 0.1, rect: { x: x0 + pitch, y: y - 7 * c.scale, w, h }, id: meld.tiles[3] ?? null, style: 'flat', edge: 3, area: 'meld', index: k * 4 + 3 });
+    return out;
+  }
+
+  // ── 下方副露與手牌 ────────────────────────────────────────────────
+
+  bottomMelds() {
+    const seat = this.seatAt(0);
+    if (!seat) return;
+    const M = L.MELD;
+    seat.melds.forEach((meld, k) => {
+      const start = M.starts[k] ?? M.starts[M.starts.length - 1] + (k - M.starts.length + 1) * 192;
+      const isKong = meld.type === 'kong';
+      const concealedKong = isKong && meld.kong === 'concealed';
+      /** @type {Rect[]} */
+      const rects = [];
+      for (let j = 0; j < 3; j++) {
+        const r = { x: start + j * M.pitch, y: M.top, w: M.tileW, h: M.h };
+        rects.push(r);
+        this.tile(r, meld.tiles[j] ?? null, 'flat', { edge: M.edge, area: 'meld', seat: seat.seat, index: k * 4 + j, faceDown: concealedKong });
+      }
+      if (isKong) {
+        const r = { x: start + M.pitch, y: M.raisedTop, w: M.tileW, h: M.raisedH };
+        rects.push(r);
+        this.tile(r, meld.tiles[3] ?? null, 'flat', { edge: M.raisedEdge, area: 'meld', seat: seat.seat, index: k * 4 + 3 });
+      }
+      if (meld.claimedTile != null && meld.fromSeat != null) {
+        const at = meld.tiles.indexOf(meld.claimedTile);
+        const r = rects[at];
+        if (r) {
+          const from = this.positionOf(meld.fromSeat);
+          const dir = from === 1 ? 'right' : from === 2 ? 'up' : from === 3 ? 'left' : 'down';
+          this.push({ type: 'triangle', cx: r.x + r.w / 2, cy: r.y + 9, size: 8, dir, fill: THEME.accent.amber, stroke: '#3b2300' });
+        }
+      }
+    });
+  }
+
+  bottomHand() {
+    const seat = this.seatAt(0);
+    if (!seat) return;
+    const capacity = L.bottomHandCapacity(seat.melds.length);
+    const { main, hasExtra, extra } = this.splitConcealed(seat, capacity);
+    const xs = L.bottomHandXs(seat.melds.length, main.length);
+    /** @type {Array<{x:number, y:number, cand:{tile:number, waits:Array<{kind:number, remaining:number}>}}>} */
+    const badges = [];
+    const place = (/** @type {number|null} */ id, /** @type {number} */ x, /** @type {number} */ index, /** @type {string} */ area) => {
+      const selectable = id != null && this.selectable.has(id);
+      const selected = id != null && this.ui.selectedTile === id;
+      const hovered = selectable && this.ui.hoverTile === id;
+      const raise = selected ? L.HAND.raise : hovered ? L.HAND.hoverRaise : 0;
+      const y = L.HAND.top - raise;
+      const dim = this.selectable.size > 0 && id != null && !selectable;
+      this.tile({ x, y, w: L.HAND.tileW, h: L.HAND.tileH }, id, 'stand', {
+        edge: L.HAND.edge, area, seat: seat.seat, index, dim, outline: selected ? 'selected' : null,
+      });
+      if (selectable) this.hit({ shape: 'rect', x, y, w: L.HAND.tileW, h: L.HAND.tileH + raise }, { kind: 'handTile', tile: /** @type {number} */ (id) });
+      const cand = id != null ? this.candidates.get(id) : undefined;
+      if (cand) badges.push({ x, y, cand });
+    };
+    main.forEach((id, j) => place(id, xs[j], j, 'hand'));
+    if (hasExtra) place(extra, L.HAND.extraX, main.length, 'drawn');
+    for (const { x, y, cand } of badges) {
+      const total = totalRemaining(cand);
+      const best = total > 0 && total === this.maxCandidate;
+      const w = 50;
+      this.push({
+        type: 'roundRect', x: x + (L.HAND.tileW - w) / 2, y: y - 24, w, h: 20, r: 10,
+        fill: best ? '#ffd166' : 'rgba(12,20,28,0.88)', stroke: best ? '#7a4b00' : THEME.accent.amber, lineWidth: 1.2,
+      });
+      this.text(x + L.HAND.tileW / 2, y - 13.5, `聽${total}`, { size: 13, weight: 'bold', align: 'center', color: best ? '#2a1600' : THEME.accent.amber });
+    }
+  }
+
+  // ── 可取的那張牌 ──────────────────────────────────────────────────
+
+  /** 輪到你決定要不要吃、碰、槓、胡（或搶槓）時，把那張牌放大放在桌面上方中央 */
+  claimSpotlight() {
+    const req = this.obs.request;
+    if (!req || (req.kind !== 'claim' && req.kind !== 'robKong') || req.tile == null) return;
+    if (this.ui.promptMode !== 'main' && this.ui.promptMode !== 'variants') return;
+    const S = L.CLAIM_SPOTLIGHT;
+    this.push({
+      type: 'circle', cx: S.cx, cy: S.cy, r: S.r,
+      fill: { kind: 'radial', x0: S.cx, y0: S.cy - 20, r0: 8, x1: S.cx, y1: S.cy, r1: S.r, stops: [[0, 'rgba(40,62,76,0.95)'], [1, 'rgba(8,16,22,0.95)']] },
+      stroke: THEME.panel.gold, lineWidth: 3,
+      shadow: { color: 'rgba(0,0,0,0.5)', blur: 14, x: 0, y: 4 },
+    });
+    this.tile({ x: S.cx - S.tileW / 2, y: S.cy - S.tileH / 2, w: S.tileW, h: S.tileH }, req.tile, 'flat', { edge: 8, area: 'claim', seat: req.fromSeat ?? null, index: 0 });
+  }
+
+  // ── 倒數 ──────────────────────────────────────────────────────────
+
+  timer() {
+    const t = this.ui.timer;
+    if (!t) return;
+    const [cx, cy] = L.TIMER.center;
+    const urgent = t.seconds <= 3;
+    const color = urgent ? '#ff6b6b' : THEME.accent.mint;
+    const r = L.TIMER.size / 2;
+    this.push({
+      type: 'circle', cx, cy, r: r - 2,
+      fill: { kind: 'radial', x0: cx, y0: cy - 8, r0: 4, x1: cx, y1: cy, r1: r, stops: [[0, 'rgba(32,52,64,0.96)'], [1, 'rgba(10,20,26,0.98)']] },
+      shadow: { color: 'rgba(0,0,0,0.45)', blur: 10, x: 0, y: 3 },
+      gt: { type: 'timer', label: String(t.seconds), area: 'timer', seat: t.seat, index: 0 },
+    });
+    this.push({ type: 'arc', cx, cy, r: r - 7, start: -Math.PI / 2, end: Math.PI * 1.5, stroke: color, lineWidth: 4, alpha: 0.9 });
+    const position = this.positionOf(t.seat);
+    if (position !== L.POSITION.BOTTOM) {
+      // 倒數的是別家：圓盤外緣加一個指向那家的箭頭
+      const dir = /** @type {const} */ (['down', 'right', 'up', 'left'])[position];
+      const [dx, dy] = [[0, 1], [1, 0], [0, -1], [-1, 0]][position];
+      this.push({ type: 'triangle', cx: cx + dx * (r + 5), cy: cy + dy * (r + 5), size: 12, dir, fill: color, stroke: '#073b4c' });
+    }
+    this.text(cx, cy + 1, String(t.seconds), { size: 30, weight: 'bold', align: 'center', color: urgent ? '#ffd0cc' : '#f0fff9' });
+  }
+
+  // ── 動作列 ────────────────────────────────────────────────────────
+
+  /**
+   * 動作列：main = 吃碰槓聽胡五顆圓鈕＋取消；variants = 組合選項＋取消；ready = 提示或聽牌預覽＋取消。
+   */
+  actionBar() {
+    const mode = this.ui.promptMode;
+    if (!mode || mode === 'none') return;
+    const A = L.ACTION_BAR;
+    const B = THEME.buttons;
+    this.push({ type: 'band', y: A.top, h: A.bottom - A.top });
+    if (mode === 'main') this.actionButtons();
+    if (this.ui.buttons?.cancel) {
+      const c = A.cancel;
+      const x = c.cx - c.w / 2;
+      const y = c.cy - c.h / 2;
+      this.push({
+        type: 'roundRect', x, y, w: c.w, h: c.h, r: 10,
+        fill: { kind: 'linear', x0: 0, y0: y, x1: 0, y1: y + c.h, stops: [[0, B.cancel[0]], [1, B.cancel[1]]] },
+        stroke: 'rgba(255,255,255,0.7)', lineWidth: 1.5,
+        gt: { type: 'button', label: '取消', area: 'actionBar', seat: null, index: 5, enabled: true },
+      });
+      this.text(c.cx, c.cy + 1, '取消', { size: 20, weight: 'bold', align: 'center' });
+      this.hit({ shape: 'rect', x, y, w: c.w, h: c.h }, { kind: 'button', button: 'cancel' });
+    }
+    if (mode === 'ready' && !this.activePreviewCandidate()) {
+      this.text(L.WIDTH / 2, A.centerY, '選一張牌打出並宣告聽牌', {
+        size: 20, weight: 'bold', align: 'center', color: '#fff3d6', stroke: 'rgba(0,0,0,0.6)', strokeWidth: 4,
+      });
+    }
+  }
+
+  actionButtons() {
+    const A = L.ACTION_BAR;
+    const B = THEME.buttons;
+    for (const name of A.order) {
+      const enabled = Boolean(this.ui.buttons?.[/** @type {'chow'|'pong'|'kong'|'ready'|'win'} */ (name)]);
+      const label = name === 'win' ? this.ui.buttons?.winLabel ?? '胡' : A.labels[/** @type {'chow'|'pong'|'kong'|'ready'} */ (name)];
+      const cx = A.x[/** @type {'chow'|'pong'|'kong'|'ready'|'win'} */ (name)];
+      const cy = A.centerY;
+      const colors = enabled ? B[/** @type {'chow'|'pong'|'kong'|'ready'|'win'} */ (name)] : B.disabled;
+      this.push({
+        type: 'circle', cx, cy, r: A.radius,
+        fill: { kind: 'radial', x0: cx - 14, y0: cy - 18, r0: 6, x1: cx, y1: cy, r1: A.radius, stops: [[0, colors[0]], [1, colors[1]]] },
+        stroke: enabled ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.14)', lineWidth: enabled ? 3 : 2,
+        shadow: enabled ? { color: colors[0], blur: 18, x: 0, y: 0 } : { color: 'rgba(0,0,0,0.4)', blur: 6, x: 0, y: 2 },
+        gt: { type: 'button', label, area: 'actionBar', seat: null, index: A.order.indexOf(name), enabled },
+      });
+      this.text(cx, cy + 2, label, {
+        size: label.length > 1 ? 30 : 44, weight: 'bold', align: 'center', family: 'tile',
+        color: enabled ? '#ffffff' : B.disabledText, stroke: enabled ? 'rgba(0,0,0,0.35)' : undefined, strokeWidth: 3,
+      });
+      if (enabled) this.hit({ shape: 'circle', cx, cy, r: A.radius }, { kind: 'button', button: /** @type {'chow'|'pong'|'kong'|'ready'|'win'} */ (name) });
+    }
+  }
+
+  variants() {
+    if (this.ui.promptMode !== 'variants' || !this.ui.variants?.length) return;
+    const V = L.ACTION_BAR.variants;
+    const claimKind = this.obs.request?.tile != null ? kindOf(this.obs.request.tile) : null;
+    this.text(L.WIDTH / 2, L.ACTION_BAR.hintY, '選擇組合', { size: 15, weight: 'bold', align: 'center', color: '#d8e3ea' });
+    const tw = 28;
+    const th = 38;
+    const widths = this.ui.variants.map((v) => 16 + v.kinds.length * (tw + 2));
+    const total = widths.reduce((a, b) => a + b, 0) + V.gap * (widths.length - 1);
+    let x = (L.WIDTH - total) / 2;
+    this.ui.variants.forEach((v, i) => {
+      const w = widths[i];
+      this.push({
+        type: 'roundRect', x, y: V.top, w, h: V.h, r: 10, fill: 'rgba(12,20,28,0.92)', stroke: THEME.panel.border, lineWidth: 1.5,
+        gt: { type: 'button', label: v.label, area: 'variants', seat: null, index: i, enabled: true },
+      });
+      let tx = x + 8;
+      v.kinds.forEach((kind, j) => {
+        this.push({
+          type: 'tile', x: tx, y: V.top + 6, w: tw, h: th, kind, style: 'flat', edge: 4,
+          ...(claimKind === kind ? { outline: 'latest' } : {}),
+          gt: { type: 'tile', label: LABELS[kind], area: 'variant', seat: null, index: i * 4 + j },
+        });
+        tx += tw + 2;
+      });
+      this.hit({ shape: 'rect', x, y: V.top, w, h: V.h }, { kind: 'variant', id: v.id });
+      x += w + V.gap;
+    });
+  }
+
+  activePreviewCandidate() {
+    const id = this.ui.hoverTile ?? this.ui.selectedTile;
+    return id != null ? this.candidates.get(id) : undefined;
+  }
+
+  waitPreview() {
+    const mode = this.ui.promptMode;
+    if (mode === 'variants') return;
+    const cand = this.activePreviewCandidate();
+    if (!cand) return;
+    const A = L.ACTION_BAR;
+    const Pv = mode === 'main' ? A.previewAbove : A.preview;
+    const tw = 28;
+    const th = 38;
+    const waitW = cand.waits.length * (tw + 38);
+    const w = 112 + waitW;
+    let x = (L.WIDTH - w) / 2;
+    if (mode === 'main' && this.ui.timer && this.positionOf(this.ui.timer.seat) === L.POSITION.BOTTOM) {
+      // 動作列上方會碰到自己的倒數，改放倒數右側
+      x = Math.min(L.TIMER.center[0] + L.TIMER.size / 2 + 12, L.WIDTH - 10 - w);
+    }
+    x = Math.max(10, x);
+    const y = Pv.top;
+    this.push({ type: 'roundRect', x, y, w, h: Pv.h, r: 12, fill: 'rgba(12,20,28,0.93)', stroke: THEME.accent.amber, lineWidth: 1.5 });
+    let cx = x + 14;
+    this.text(cx, y + Pv.h / 2, '打', { size: 18, weight: 'bold', color: THEME.panel.muted });
+    cx += 24;
+    this.tile({ x: cx, y: y + 8, w: tw, h: th }, cand.tile, 'flat', { edge: 4, area: 'preview', seat: null, index: 0 });
+    cx += tw + 14;
+    this.text(cx, y + Pv.h / 2, '聽', { size: 18, weight: 'bold', color: THEME.accent.amber });
+    cx += 26;
+    cand.waits.forEach((wt, i) => {
+      this.push({
+        type: 'tile', x: cx, y: y + 8, w: tw, h: th, kind: wt.kind, style: 'flat', edge: 4,
+        gt: { type: 'tile', label: LABELS[wt.kind], area: 'preview', seat: null, index: i + 1 },
+      });
+      this.text(cx + tw + 3, y + Pv.h / 2 + 2, `×${wt.remaining}`, { size: 15, weight: 'bold', color: wt.remaining > 0 ? THEME.panel.text : THEME.panel.negative });
+      cx += tw + 38;
+    });
+  }
+
+  // ── 提示、暫停、無畫面 ────────────────────────────────────────────
+
+  toast() {
+    if (!this.ui.toast) return;
+    const text = this.ui.toast;
+    const w = Math.min(760, 48 + [...text].length * 17);
+    this.push({ type: 'roundRect', x: (L.WIDTH - w) / 2, y: 118, w, h: 38, r: 19, fill: 'rgba(10,18,24,0.9)', stroke: THEME.accent.mint, lineWidth: 1.5 });
+    this.text(L.WIDTH / 2, 137.5, text, { size: 17, weight: 'bold', align: 'center', maxWidth: w - 24 });
+  }
+
+  pauseIndicator() {
+    if (!this.ui.paused) return;
+    this.push({ type: 'roundRect', x: 270, y: 94, w: 96, h: 30, r: 15, fill: 'rgba(120,40,40,0.9)', stroke: '#ffcdd2', lineWidth: 1.2 });
+    this.text(318, 109.5, '暫停中', { size: 15, weight: 'bold', align: 'center' });
+  }
+
+  headlessOverlay() {
+    const y = L.TOP_BAR.height;
+    this.push({ type: 'rect', x: 0, y, w: L.WIDTH, h: L.STATUS_BAR.y - y, fill: 'rgba(3,8,11,0.78)' });
+    this.text(L.WIDTH / 2, 330, '無畫面模式運行中', { size: 34, weight: 'bold', align: 'center', color: THEME.panel.gold });
+    this.text(L.WIDTH / 2, 376, '牌局邏輯持續執行，切回有畫面即可看到最新局面', { size: 17, align: 'center', color: THEME.panel.muted });
+  }
+
+  // ── 面板 ──────────────────────────────────────────────────────────
+
+  /**
+   * 面板外框與遮罩。遮罩擋住面板下方的元素（頂列仍可點）。
+   * @param {{x:number, y:number, w:number, h:number}} P
+   * @param {HitTarget} [blockerTarget] 點遮罩（含面板空白處）時的目標；結算面板 = 下一局
+   */
+  panelFrame(P, blockerTarget = null) {
+    this.hit({ shape: 'rect', x: 0, y: L.TOP_BAR.height, w: L.WIDTH, h: L.HEIGHT - L.TOP_BAR.height }, blockerTarget);
+    this.push({ type: 'rect', x: 0, y: L.TOP_BAR.height, w: L.WIDTH, h: L.HEIGHT - L.TOP_BAR.height, fill: 'rgba(2,8,12,0.5)' });
+    this.push({
+      type: 'roundRect', x: P.x, y: P.y, w: P.w, h: P.h, r: 18, fill: THEME.panel.fill, stroke: THEME.panel.border, lineWidth: 2,
+      shadow: { color: 'rgba(0,0,0,0.55)', blur: 24, x: 0, y: 8 },
+    });
+  }
+
+  /**
+   * @param {{x:number, y:number, w:number, h:number}} P
+   */
+  closeButton(P) {
+    const w = 76;
+    const h = 32;
+    const x = P.x + P.w - w - 16;
+    const y = P.y + 14;
+    this.push({
+      type: 'roundRect', x, y, w, h, r: 9, fill: 'rgba(60,76,88,0.95)', stroke: 'rgba(255,255,255,0.6)', lineWidth: 1.2,
+      gt: { type: 'button', label: '關閉', area: 'panel', seat: null, index: 0, enabled: true },
+    });
+    this.text(x + w / 2, y + h / 2 + 1, '關閉', { size: 16, weight: 'bold', align: 'center' });
+    this.hit({ shape: 'rect', x, y, w, h }, { kind: 'closePanel' });
+  }
+
+  /**
+   * @param {HandResult} result
+   * @param {number|null} countdown
+   */
+  settlementPanel(result, countdown) {
+    const P = L.PANELS.settlement;
+    const T = THEME.panel;
+    const names = this.obs.match.names;
+    const seats = this.obs.seats;
+    // 點結算面板任何地方都進下一局
+    this.panelFrame(P, { kind: 'settlementNext' });
+    const nameOfSeat = (/** @type {number} */ s) => `${names[s] ?? `座位${s}`}`;
+    const windOfSeat = (/** @type {number} */ s) => WIND_NAMES[seats[s]?.wind ?? s];
+    if (result.type === 'win' && result.winner != null) {
+      const w = result.winner;
+      const title = WIN_TITLES[/** @type {keyof typeof WIN_TITLES} */ (result.winType ?? 'ron')] ?? '胡牌';
+      this.text(L.WIDTH / 2, P.y + 38, title, { size: 34, weight: 'bold', align: 'center', color: T.gold, family: 'tile' });
+      let sub = `${nameOfSeat(w)}（${windOfSeat(w)}）`;
+      if (result.tile != null) sub += ` 胡 ${NAMES[kindOf(result.tile)]}`;
+      if (result.loser != null) sub += `・${LOSER_VERBS[/** @type {keyof typeof LOSER_VERBS} */ (result.winType ?? 'ron')] ?? '放槍'}：${nameOfSeat(result.loser)}`;
+      this.text(L.WIDTH / 2, P.y + 76, sub, { size: 18, align: 'center' });
+      const bottomOfHand = this.settlementHand(result, P, P.y + 98);
+      this.settlementItems(result, P, bottomOfHand + 20);
+    } else {
+      this.text(L.WIDTH / 2, P.y + 38, '流局', { size: 34, weight: 'bold', align: 'center', color: T.gold, family: 'tile' });
+      this.text(L.WIDTH / 2, P.y + 76, '牌牆已到留牌，本局無人胡牌', { size: 18, align: 'center' });
+      this.settlementDrawHands(result, P, P.y + 100);
+    }
+    this.settlementDeltas(result, P, nameOfSeat, windOfSeat);
+    const bw = 170;
+    const bh = 44;
+    const bx = L.WIDTH / 2 - bw / 2;
+    const by = P.y + P.h - 58;
+    this.push({
+      type: 'roundRect', x: bx, y: by, w: bw, h: bh, r: 12,
+      fill: { kind: 'linear', x0: 0, y0: by, x1: 0, y1: by + bh, stops: [[0, '#ffd98a'], [1, '#d99a2b']] },
+      stroke: '#fff1c9', lineWidth: 1.5,
+      gt: { type: 'button', label: '下一局', area: 'panel', seat: null, index: 0, enabled: true },
+    });
+    this.text(L.WIDTH / 2, by + bh / 2 + 1, countdown != null ? `下一局（${countdown}）` : '下一局', { size: 19, weight: 'bold', align: 'center', color: '#2a1600' });
+    this.hit({ shape: 'rect', x: bx, y: by, w: bw, h: bh }, { kind: 'settlementNext' });
+  }
+
+  /**
+   * @param {HandResult} result
+   * @param {{x:number, y:number, w:number, h:number}} P
+   * @param {number} top
+   */
+  settlementHand(result, P, top) {
+    const w = /** @type {number} */ (result.winner);
+    const rev = result.revealed?.[w] ?? { hand: this.obs.seats[w]?.hand ?? [], melds: this.obs.seats[w]?.melds ?? [], flowers: this.obs.seats[w]?.flowers ?? [] };
+    /** @type {Array<Array<{id:number|null, win?:boolean}>>} */
+    const groups = [];
+    for (const meld of rev.melds ?? []) groups.push(meld.tiles.map((id) => ({ id })));
+    let hand = [...(rev.hand ?? [])];
+    const winId = result.tile;
+    // 八仙過海、七搶一胡的是花牌：已在花牌列裡，直接在那裡標示
+    const winIsFlower = winId != null && kindOf(winId) >= 34;
+    if (winId != null && !winIsFlower) hand = hand.filter((id) => id !== winId);
+    if (hand.length) groups.push(hand.map((id) => ({ id })));
+    if (winId != null && !winIsFlower) groups.push([{ id: winId, win: true }]);
+    if (rev.flowers?.length) groups.push(rev.flowers.map((id) => ({ id, win: winIsFlower && id === winId })));
+    const count = groups.reduce((n, g) => n + g.length, 0);
+    if (!count) return top;
+    const gap = 0.45;
+    const units = count + gap * (groups.length - 1);
+    const tw = Math.min(44, (P.w - 60) / units);
+    const th = tw * 1.38;
+    let x = P.x + (P.w - units * tw) / 2;
+    let index = 0;
+    groups.forEach((g) => {
+      for (const t of g) {
+        this.tile({ x, y: top, w: tw - 2, h: th }, t.id, 'flat', { edge: Math.max(3, Math.round(th * 0.12)), area: 'settlement', seat: w, index: index++, outline: t.win ? 'win' : null });
+        x += tw;
+      }
+      x += gap * tw;
+    });
+    return top + th;
+  }
+
+  /**
+   * @param {HandResult} result
+   * @param {{x:number, y:number, w:number, h:number}} P
+   * @param {number} top
+   */
+  settlementItems(result, P, top) {
+    const T = THEME.panel;
+    const { rows, total, payLine } = settlementSummary(result, this.obs.match);
+    const rowH = 27;
+    const perCol = Math.max(1, Math.min(6, Math.ceil(rows.length / 2)));
+    // 明細區塊放在牌與分數框之間的正中央，台數少時不留一大段空白
+    const blockH = perCol * rowH + 50;
+    const limit = P.y + P.h - 142 - 12;
+    const y0 = top + Math.max(0, (limit - top - blockH) / 2);
+    const colW = 300;
+    const x0 = P.x + 90;
+    rows.slice(0, perCol * 2).forEach((it, i) => {
+      const col = Math.floor(i / perCol);
+      const row = i % perCol;
+      const x = x0 + col * (colW + 70);
+      const y = y0 + row * rowH + 10;
+      this.text(x, y, it.name, { size: 18 });
+      this.text(x + colW, y, `${it.tai} 台`, { size: 18, align: 'right', color: T.gold, weight: 'bold' });
+    });
+    const y = y0 + perCol * rowH + 26;
+    this.push({ type: 'line', x1: P.x + 70, y1: y - 12, x2: P.x + P.w - 70, y2: y - 12, stroke: 'rgba(212,168,75,0.35)', lineWidth: 1 });
+    this.text(P.x + 90, y + 6, `合計 ${total} 台`, { size: 22, weight: 'bold', color: T.gold });
+    this.text(P.x + P.w - 90, y + 7, payLine, { size: 15, color: T.muted, align: 'right', maxWidth: P.w - 330 });
+  }
+
+  /**
+   * @param {HandResult} result
+   * @param {{x:number, y:number, w:number, h:number}} P
+   * @param {number} top
+   */
+  settlementDrawHands(result, P, top) {
+    if (!result.revealed?.length) return;
+    const tw = 24;
+    const th = 33;
+    result.revealed.slice(0, 4).forEach((rev, seat) => {
+      const y = top + seat * 48;
+      this.text(P.x + 40, y + th / 2, `${WIND_NAMES[this.obs.seats[seat]?.wind ?? seat]} ${this.obs.match.names[seat] ?? ''}`, { size: 15, maxWidth: 120 });
+      let x = P.x + 170;
+      let index = 0;
+      for (const meld of rev.melds ?? []) {
+        for (const id of meld.tiles) {
+          this.tile({ x, y, w: tw - 1, h: th }, id, 'flat', { edge: 4, area: 'settlement', seat, index: index++ });
+          x += tw;
+        }
+        x += 8;
+      }
+      for (const id of rev.hand ?? []) {
+        this.tile({ x, y, w: tw - 1, h: th }, id, 'flat', { edge: 4, area: 'settlement', seat, index: index++ });
+        x += tw;
+      }
+    });
+  }
+
+  /**
+   * @param {HandResult} result
+   * @param {{x:number, y:number, w:number, h:number}} P
+   * @param {(s:number)=>string} nameOfSeat
+   * @param {(s:number)=>string} windOfSeat
+   */
+  settlementDeltas(result, P, nameOfSeat, windOfSeat) {
+    const T = THEME.panel;
+    const bw = 180;
+    const gap = 20;
+    const x0 = P.x + (P.w - (4 * bw + 3 * gap)) / 2;
+    const y = P.y + P.h - 142;
+    for (let s = 0; s < 4; s++) {
+      const x = x0 + s * (bw + gap);
+      const d = result.deltas?.[s] ?? 0;
+      const isWinner = result.winner === s;
+      const isLoser = result.loser === s;
+      this.push({
+        type: 'roundRect', x, y, w: bw, h: 70, r: 12, fill: 'rgba(30,44,54,0.85)',
+        stroke: isWinner ? T.gold : isLoser ? '#ff6f61' : 'rgba(255,255,255,0.18)', lineWidth: isWinner || isLoser ? 2 : 1,
+      });
+      this.text(x + bw / 2, y + 20, `${windOfSeat(s)}・${nameOfSeat(s)}`, { size: 15, align: 'center', maxWidth: bw - 16 });
+      this.text(x + bw / 2, y + 48, signed(d), { size: 24, weight: 'bold', align: 'center', color: d > 0 ? T.positive : d < 0 ? T.negative : T.text });
+    }
+  }
+
+  scoreboardPanel() {
+    const P = L.PANELS.scoreboard;
+    const T = THEME.panel;
+    const m = this.obs.match;
+    this.panelFrame(P);
+    this.closeButton(P);
+    if (m.over || this.ui.settlement) {
+      // 一將結束（或局末）時的「繼續」，與關閉並列
+      const w = 96;
+      const h = 32;
+      const x = P.x + P.w - 76 - 16 - 12 - w;
+      const y = P.y + 14;
+      this.push({
+        type: 'roundRect', x, y, w, h, r: 9,
+        fill: { kind: 'linear', x0: 0, y0: y, x1: 0, y1: y + h, stops: [[0, '#ffd98a'], [1, '#d99a2b']] },
+        stroke: '#fff1c9', lineWidth: 1.2,
+        gt: { type: 'button', label: '繼續', area: 'panel', seat: null, index: 1, enabled: true },
+      });
+      this.text(x + w / 2, y + h / 2 + 1, '繼續', { size: 16, weight: 'bold', align: 'center', color: '#2a1600' });
+      this.hit({ shape: 'rect', x, y, w, h }, { kind: 'settlementNext' });
+    }
+    this.text(P.x + 28, P.y + 30, '戰況', { size: 26, weight: 'bold', color: T.gold, family: 'tile' });
+    this.text(P.x + 110, P.y + 31, `${roundLabel(m)}・第 ${m.handNumber} 局・一將 ${m.roundsTotal} 圈`, { size: 15, color: T.muted });
+    const cols = { no: P.x + 34, round: P.x + 84, result: P.x + 190, tai: P.x + 430, seats: P.x + 500 };
+    const seatW = 72;
+    const headY = P.y + 78;
+    this.text(cols.no, headY, '局', { size: 14, color: T.muted, align: 'center' });
+    this.text(cols.round, headY, '圈局', { size: 14, color: T.muted });
+    this.text(cols.result, headY, '結果', { size: 14, color: T.muted });
+    this.text(cols.tai, headY, '台', { size: 14, color: T.muted, align: 'right' });
+    for (let s = 0; s < 4; s++) this.text(cols.seats + s * seatW + seatW / 2, headY, m.names[s] ?? `座位${s}`, { size: 14, color: T.muted, align: 'center', maxWidth: seatW - 6 });
+    this.push({ type: 'line', x1: P.x + 20, y1: headY + 14, x2: P.x + P.w - 20, y2: headY + 14, stroke: 'rgba(212,168,75,0.4)', lineWidth: 1 });
+    const rows = (m.history ?? []).slice(-12);
+    rows.forEach((h, i) => {
+      const y = headY + 36 + i * 28;
+      if (i % 2 === 0) this.push({ type: 'rect', x: P.x + 20, y: y - 13, w: P.w - 40, h: 26, fill: 'rgba(255,255,255,0.04)' });
+      this.text(cols.no, y, String(h.handNumber), { size: 15, align: 'center' });
+      this.text(cols.round, y, roundLabel(h), { size: 15 });
+      let result = '流局';
+      if (h.type === 'win' && h.winner != null) {
+        result = `${m.names[h.winner] ?? ''} ${h.winType === 'tsumo' ? '自摸' : '胡'}`;
+        if (h.loser != null) result += `（${m.names[h.loser] ?? ''}${h.winType === 'robKong' ? '被搶槓' : '放槍'}）`;
+      }
+      this.text(cols.result, y, result, { size: 15, maxWidth: 220 });
+      this.text(cols.tai, y, h.type === 'win' ? String(h.tai) : '-', { size: 15, align: 'right', color: T.gold });
+      for (let s = 0; s < 4; s++) {
+        const d = h.deltas?.[s] ?? 0;
+        this.text(cols.seats + s * seatW + seatW / 2, y, d ? signed(d) : '0', { size: 15, align: 'center', color: d > 0 ? T.positive : d < 0 ? T.negative : T.muted });
+      }
+    });
+    if (!rows.length) this.text(L.WIDTH / 2, headY + 60, '這一將還沒有完成的局', { size: 16, align: 'center', color: T.muted });
+    const ty = P.y + P.h - 40;
+    this.push({ type: 'line', x1: P.x + 20, y1: ty - 20, x2: P.x + P.w - 20, y2: ty - 20, stroke: 'rgba(212,168,75,0.4)', lineWidth: 1 });
+    this.text(cols.round, ty, '累計', { size: 17, weight: 'bold', color: T.gold });
+    for (let s = 0; s < 4; s++) {
+      const d = m.scores[s] ?? 0;
+      this.text(cols.seats + s * seatW + seatW / 2, ty, signed(d), { size: 16, weight: 'bold', align: 'center', color: d > 0 ? T.positive : d < 0 ? T.negative : T.text });
+    }
+  }
+
+  settingsPanel() {
+    const P = L.PANELS.settings;
+    const T = THEME.panel;
+    const m = this.obs.match;
+    this.panelFrame(P);
+    this.closeButton(P);
+    this.text(P.x + 28, P.y + 30, '設定與資訊', { size: 24, weight: 'bold', color: T.gold });
+    const lines = [
+      ['畫面模式', this.ui.mode === 'headless' ? '無畫面' : '有畫面'],
+      ['代打', this.ui.autoPlay ? '開' : '關'],
+      ['出牌速度', this.ui.speedLabel ?? '-'],
+      ['底台', `${fmt(m.base)}底 ${fmt(m.perTai)}台`],
+      ['一將圈數', `${m.roundsTotal} 圈`],
+      ['牌局種子', String(m.seed ?? '-')],
+      ['觀看座位', this.viewer < 0 ? '旁觀（全部公開）' : `座位 ${this.viewer}`],
+    ];
+    lines.forEach(([k, v], i) => {
+      const y = P.y + 86 + i * 40;
+      this.text(P.x + 40, y, k, { size: 17, color: T.muted });
+      this.text(P.x + 170, y, v, { size: 17, weight: 'bold', maxWidth: P.w - 200 });
+    });
+  }
+}

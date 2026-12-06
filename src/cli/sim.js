@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// @ts-check
+/**
+ * 無畫面模擬（同一套 Session，DI 注入 NullView + 全速排程，四家電腦）。
+ *
+ *   node src/cli/sim.js --matches 20 --seed demo --rounds 1
+ *   node src/cli/sim.js --matches 3 --log output/sim.ndjson --audit
+ *   node src/cli/sim.js --matches 1 --rounds 1 --view text      （文字畫面：每局結果）
+ *   node src/cli/sim.js --bots standard,basic,random,standard
+ */
+import { createWriteStream, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { createHeadlessContainer } from '../di/profiles.js';
+import { TOKENS, viewToken } from '../di/tokens.js';
+import { NullEventLog } from '../runtime/event-log.js';
+import { TextView } from '../view/text-view.js';
+
+const HELP = `用法：node src/cli/sim.js [選項]
+  --matches N      跑幾將（預設 10）
+  --rounds N       每將幾圈 1..4（預設 1）
+  --seed TEXT      種子（預設 sim）
+  --bots A,B,C,D   四家電腦等級 standard|basic|random（預設全部 standard）
+  --log FILE       把事件寫成 NDJSON
+  --audit          每一步檢查牌數守恆與輸贏總和
+  --view text      注入文字畫面（輸出每局結果）；預設 none
+  --json           結尾輸出 JSON 統計
+  -h, --help       顯示說明`;
+
+/** 寫檔用的紀錄器 */
+class FileEventLog {
+  /** @param {string} path */
+  constructor(path) {
+    mkdirSync(dirname(path), { recursive: true });
+    this.stream = createWriteStream(path, { encoding: 'utf8' });
+    this.count = 0;
+  }
+  /** @param {Record<string, unknown>} record */
+  write(record) {
+    this.stream.write(`${JSON.stringify(record)}\n`);
+    this.count++;
+  }
+  close() {
+    return new Promise((done) => this.stream.end(done));
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      matches: { type: 'string', default: '10' },
+      rounds: { type: 'string', default: '1' },
+      seed: { type: 'string', default: 'sim' },
+      bots: { type: 'string', default: 'standard,standard,standard,standard' },
+      log: { type: 'string' },
+      audit: { type: 'boolean', default: false },
+      view: { type: 'string', default: 'none' },
+      json: { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(`${HELP}\n`);
+    return;
+  }
+  const matches = Number(values.matches);
+  const rounds = Number(values.rounds);
+  if (!Number.isInteger(matches) || matches < 1) throw new RangeError('--matches 必須是正整數');
+  const bots = String(values.bots).split(',').map((s) => s.trim());
+
+  const container = createHeadlessContainer({
+    seed: String(values.seed), matchLimit: matches, rules: { rounds }, bots, audit: values.audit,
+  });
+  const fileLog = values.log ? new FileEventLog(resolve(String(values.log))) : null;
+  container.register(TOKENS.eventLog, () => fileLog ?? new NullEventLog());
+  if (values.view === 'text') {
+    container.register(viewToken('headless'), () => new TextView({ write: (text) => process.stdout.write(text) }));
+  } else if (values.view !== 'none') {
+    throw new RangeError('--view 只能是 none 或 text');
+  }
+
+  /** @type {import('../runtime/session.js').Session} */
+  const session = container.resolve(TOKENS.session);
+  const started = performance.now();
+  await session.start();
+  const elapsed = performance.now() - started;
+  await fileLog?.close();
+
+  const { stats } = session.status();
+  const names = container.resolve(TOKENS.config).names;
+  const wins = stats.wins.reduce((a, b) => a + b, 0);
+  const summary = {
+    matches: stats.matches, hands: stats.hands, draws: stats.draws, wins,
+    avgTai: wins ? +(stats.taiTotal / wins).toFixed(2) : 0, maxTai: stats.maxTai,
+    elapsedMs: Math.round(elapsed), handsPerSecond: +(stats.hands / (elapsed / 1000)).toFixed(1),
+    seats: [0, 1, 2, 3].map((s) => ({
+      seat: s, name: names[s], bot: bots[s], total: stats.totals[s], wins: stats.wins[s], selfDraws: stats.selfDraws[s], dealIns: stats.dealIns[s],
+    })),
+    log: fileLog ? { path: resolve(String(values.log)), records: fileLog.count } : null,
+  };
+  if (values.json) {
+    process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+    return;
+  }
+  const lines = [
+    `完成 ${summary.matches} 將、${summary.hands} 局（流局 ${summary.draws}），耗時 ${(summary.elapsedMs / 1000).toFixed(2)} 秒，每秒 ${summary.handsPerSecond} 局`,
+    `胡牌 ${wins} 次，平均 ${summary.avgTai} 台，最高 ${summary.maxTai} 台${values.audit ? '；不變量檢查全部通過' : ''}`,
+    '座位  名稱  電腦      累計輸贏    胡  自摸  放槍',
+    ...summary.seats.map((s) => `${String(s.seat).padEnd(4)}  ${s.name.padEnd(4, '　')}${s.bot.padEnd(9)} ${String(s.total).padStart(10)}  ${String(s.wins).padStart(3)}  ${String(s.selfDraws).padStart(4)}  ${String(s.dealIns).padStart(4)}`),
+  ];
+  if (summary.log) lines.push(`事件紀錄：${summary.log.path}（${summary.log.records} 筆）`);
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+// 輸出接到 head 之類的程式被提早關閉時安靜結束
+process.stdout.on('error', (error) => {
+  if (/** @type {NodeJS.ErrnoException} */ (error).code === 'EPIPE') process.exit(0);
+  throw error;
+});
+
+main().catch((error) => {
+  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  process.exitCode = 1;
+});
+

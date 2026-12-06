@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>台灣十六張麻將沙盒</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bar-bg: #15181c;
+      --bar-line: #2a2f36;
+      --text: #e8e6e1;
+      --muted: #9aa0a8;
+      --accent: #4fb39a;
+      --warn: #e0a84f;
+      --error: #e06a5f;
+      font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #0d0f12; color: var(--text); }
+    /* 視窗太小時整頁可捲動，牌桌不會被工具列擠到看不見 */
+    body { display: flex; flex-direction: column; overflow: auto; }
+
+    .toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+      padding: 6px 12px; background: var(--bar-bg); border-bottom: 1px solid var(--bar-line);
+      font-size: 13px; flex: 0 0 auto;
+    }
+    .toolbar .group { display: flex; align-items: center; gap: 6px; }
+    .toolbar .label { color: var(--muted); }
+    .toolbar button, .toolbar select, .toolbar input[type="text"] {
+      font: inherit; color: var(--text); background: #222830; border: 1px solid #343b44;
+      border-radius: 5px; padding: 3px 9px; height: 26px;
+    }
+    .toolbar button:hover { border-color: #56606c; }
+    .toolbar button:focus-visible, .toolbar select:focus-visible, .toolbar input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .toolbar input[type="text"] { width: 118px; }
+    .toolbar input[type="range"] { width: 80px; }
+    .toolbar label.check { display: flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+    .segmented { display: inline-flex; border: 1px solid #343b44; border-radius: 6px; overflow: hidden; }
+    .segmented button { border: 0; border-radius: 0; background: #1c2128; height: 26px; }
+    .segmented button[aria-pressed="true"] { background: var(--accent); color: #08140f; font-weight: 600; }
+    .title { font-weight: 600; letter-spacing: 0.04em; margin-right: 4px; }
+
+    #stage {
+      /* 至少保留 1150:720 比例的高度（上限 360px），其餘依視窗大小等比例縮放 */
+      position: relative; flex: 1 1 auto; min-height: min(62.6vw, 360px); display: flex; align-items: center; justify-content: center;
+      overflow: auto;
+    }
+    #stage.dimmed > :not(#headless-panel) { opacity: 0.18; filter: grayscale(0.6); pointer-events: none; }
+    #headless-panel {
+      position: absolute; inset: 0; display: none; align-items: center; justify-content: center; pointer-events: none;
+    }
+    #stage.dimmed #headless-panel { display: flex; }
+    #headless-panel .card {
+      pointer-events: auto; min-width: 380px; padding: 18px 22px; border-radius: 10px; background: rgba(18, 22, 27, 0.94);
+      border: 1px solid #343b44; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); font-size: 14px; line-height: 1.7;
+    }
+    #headless-panel h2 { margin: 0 0 6px; font-size: 16px; color: var(--accent); }
+    #headless-panel table { border-collapse: collapse; margin-top: 8px; width: 100%; font-variant-numeric: tabular-nums; }
+    #headless-panel td, #headless-panel th { padding: 2px 8px; text-align: right; }
+    #headless-panel th { color: var(--muted); font-weight: normal; }
+    #headless-panel td:first-child, #headless-panel th:first-child { text-align: left; }
+
+    .statusline {
+      flex: 0 0 auto; padding: 4px 12px; font-size: 12px; color: var(--muted); background: var(--bar-bg);
+      border-top: 1px solid var(--bar-line); display: flex; gap: 16px; flex-wrap: wrap; font-variant-numeric: tabular-nums;
+    }
+    .statusline .error { color: var(--error); }
+    .statusline .mode { color: var(--accent); }
+    kbd { font: 11px ui-monospace, Consolas, monospace; padding: 0 4px; border: 1px solid #3a414a; border-radius: 3px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="toolbar" aria-label="沙盒控制">
+    <span class="title">十六張沙盒</span>
+
+    <div class="group" role="group" aria-label="模式">
+      <span class="label">模式</span>
+      <div class="segmented">
+        <button type="button" id="mode-rendered" aria-pressed="true" title="有畫面（快捷鍵 H 切換）">有畫面</button>
+        <button type="button" id="mode-headless" aria-pressed="false" title="無畫面：不繪製、全速模擬（快捷鍵 H 切換）">無畫面</button>
+      </div>
+    </div>
+
+    <div class="group">
+      <span class="label">速度</span>
+      <select id="speed" aria-label="速度">
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="4">4×</option>
+        <option value="8">8×</option>
+      </select>
+      <button type="button" id="pause" title="暫停／繼續（快捷鍵 P）">暫停</button>
+      <button type="button" id="step" title="暫停時前進一步（快捷鍵 .）">單步</button>
+    </div>
+
+    <div class="group">
+      <label class="check"><input type="checkbox" id="auto-play"> 代打</label>
+      <label class="check"><input type="checkbox" id="timer" checked> 計時</label>
+      <label class="check"><input type="checkbox" id="one-click"> 單擊出牌</label>
+      <label class="check" title="畫布固定 1150×720，不隨視窗縮放"><input type="checkbox" id="one-to-one"> 1:1</label>
+    </div>
+
+    <div class="group">
+      <span class="label">種子</span>
+      <input type="text" id="seed" spellcheck="false" aria-label="種子">
+      <select id="rounds" aria-label="圈數">
+        <option value="1">一圈</option>
+        <option value="2">兩圈</option>
+        <option value="4" selected>四圈（一將）</option>
+      </select>
+      <button type="button" id="new-match">新的一將</button>
+    </div>
+
+    <div class="group" title="載入參考截圖疊在畫布上，比對位置與比例（圖片只在本機瀏覽器使用，不會上傳）">
+      <span class="label">疊圖</span>
+      <input type="file" id="overlay-file" accept="image/*" hidden>
+      <button type="button" id="overlay-pick">選圖</button>
+      <input type="range" id="overlay-opacity" min="0" max="100" value="40" aria-label="疊圖透明度">
+      <button type="button" id="overlay-clear">清除</button>
+    </div>
+
+    <div class="group">
+      <button type="button" id="download-log" title="下載 NDJSON 事件紀錄">紀錄</button>
+      <button type="button" id="capture" title="下載目前畫面 PNG">截圖</button>
+      <button type="button" id="ground-truth" title="下載目前畫面每個元素的座標與內容（JSON）">真值</button>
+    </div>
+  </header>
+
+  <main id="stage">
+    <div id="headless-panel" aria-live="polite">
+      <div class="card">
+        <h2>無畫面模式</h2>
+        <div>邏輯照常運行，不繪製畫面；你的座位由電腦代打。按「有畫面」或 <kbd>H</kbd> 回到牌桌。</div>
+        <div id="headless-progress"></div>
+        <table id="headless-table" aria-label="累計統計"></table>
+      </div>
+    </div>
+  </main>
+
+  <footer class="statusline" id="status" aria-live="polite"></footer>
+
+  <!-- dev-only -->
+  <script>
+    // 開發版直接載入 src/ 的 ES 模組，必須經由本機伺服器（http）開啟
+    if (!/^https?:$/.test(location.protocol)) {
+      document.getElementById('status').innerHTML =
+        '<span class="error">開發版需要本機伺服器：執行 <kbd>npm start</kbd> 後開 http://127.0.0.1:8790/dev.html；直接開檔請用 index.html（單檔版）。</span>';
+    }
+  </script>
+  <!-- /dev-only -->
+  <script type="module" src="./src/browser/main.js"></script>
+</body>
+</html>

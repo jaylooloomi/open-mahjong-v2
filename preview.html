@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>畫面預覽｜十六張麻將沙盒</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #050d11; color: #e6edf2; font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 14px; padding: 6px 12px; background: #0c1a21; border-bottom: 1px solid #1f3a44; font-size: 14px; white-space: nowrap; overflow-x: auto; }
+  header label { display: inline-flex; align-items: center; gap: 6px; }
+  select, button { font: inherit; color: inherit; background: #15303a; border: 1px solid #2f5866; border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+  select { max-width: 300px; }
+  a { color: #8fd3ff; }
+  #stage { position: relative; flex: 1; min-height: 0; overflow: auto; }
+  footer { display: flex; align-items: center; gap: 18px; padding: 4px 12px; min-height: 28px; font-size: 13px; background: #0c1a21; border-top: 1px solid #1f3a44; white-space: nowrap; overflow: hidden; }
+  #capture-img { height: 26px; border: 1px solid #2f5866; }
+  #capture-img:not([src]) { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <strong>畫面預覽</strong>
+  <label>局面 <select id="fixture"></select></label>
+  <label><input type="checkbox" id="native"> 1:1（1150×720）</label>
+  <label><input type="checkbox" id="overlay"> 參考圖</label>
+  <label>透明度 <input type="range" id="opacity" min="0" max="100" value="50"></label>
+  <button id="reset" type="button">重設局面</button>
+  <button id="capture" type="button">擷取 PNG</button>
+  <a href="./">回到牌局</a>
+</header>
+<main id="stage"></main>
+<footer>
+  <span id="hover">懸停：—</span>
+  <span id="hit">點擊：—</span>
+  <span id="info"></span>
+  <img id="capture-img" alt="擷取的畫面">
+  <span id="capture-info"></span>
+</footer>
+<script>
+  // 預覽頁直接載入 src/ 的 ES 模組，必須經由本機伺服器（http）開啟
+  if (!/^https?:$/.test(location.protocol)) {
+    document.getElementById('info').textContent = '預覽頁需要本機伺服器：執行 npm start 後開 http://127.0.0.1:8790/preview.html（直接開檔可玩的是 index.html）';
+  }
+</script>
+<script type="module" src="./src/view/preview.js"></script>
+</body>
+</html>

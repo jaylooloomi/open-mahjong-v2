@@ -1,0 +1,194 @@
+# open-mahjong-god：台灣十六張麻將沙盒
+
+在本機就能打的台灣十六張麻將，一個人對三家電腦。牌桌版面依 1150×720 的參考畫面對齊比例，底層邏輯與畫面完全分離，用 DI 容器組裝，可以隨時在「有畫面」與「無畫面」兩種模式之間切換，牌局不中斷。
+
+- 零相依：只用 Node.js 內建功能與瀏覽器原生 ES 模組，不需要 `npm install`。
+- 規則：16 張、花牌、留牌、攔胡、過水、聽牌、換牌限制、連莊等，細節見 [docs/rules.md](docs/rules.md)。
+- 畫面、牌面與配色都是原創；只有版面位置與比例對齊參考畫面，沒有使用任何第三方遊戲的素材。
+- 需求整理成的目標與驗收證據見 [docs/goals.md](docs/goals.md)。
+
+## 快速開始
+
+**直接開檔就能玩**：雙擊 `index.html`（或在編輯器、App 裡點開）。它是單檔版，所有程式都包在檔案裡，不需要伺服器。
+
+用本機伺服器（需要 Node.js 22 以上）：
+
+```powershell
+npm start
+```
+
+瀏覽器打開 <http://127.0.0.1:8790/>。`npm start` 會先重新打包 `index.html` 再啟動伺服器。其他指令：
+
+```powershell
+npm test
+```
+
+```powershell
+npm run sim -- --matches 20 --rounds 1 --audit
+```
+
+`npm start -- --port 9000` 可以換埠號；`npm start -- --overlay D:/截圖/參考畫面.png` 會把本機的參考截圖放在 `/__overlay.png`，畫面預覽頁（<http://127.0.0.1:8790/preview.html>）可以半透明疊上比對。
+
+`npm run sim` 的選項：
+
+| 選項 | 說明 |
+| --- | --- |
+| `--matches N` | 跑幾將（預設 10） |
+| `--rounds N` | 每將幾圈 1..4（預設 1） |
+| `--seed TEXT` | 種子；同種子結果完全相同 |
+| `--bots A,B,C,D` | 四家電腦等級 `standard`、`basic`、`random` |
+| `--audit` | 每一步檢查牌數守恆、張數與輸贏總和 |
+| `--log FILE` | 事件寫成 NDJSON |
+| `--view text` | 改注入文字畫面，逐行印出打牌過程與每局結果 |
+| `--json` | 統計以 JSON 輸出 |
+
+## 怎麼打
+
+| 動作 | 操作 |
+| --- | --- |
+| 出牌 | 點一下手牌讓它浮起，再點一次打出（工具列勾「單擊出牌」可改成點一下就打） |
+| 吃、碰、槓、胡、自摸 | 出現按鈕時點選；吃或槓有多種組合時會再列出選項 |
+| 聽牌 | 按「聽」，再選一張亮起的牌打出；之後自動摸打 |
+| 放棄 | 按「取消」（吃碰回合等於過） |
+| 代打 | 畫面左上「代打」或工具列勾選，電腦立刻接手目前這一步 |
+| 戰況 | 畫面上方「戰況」顯示本將每局結果 |
+
+出牌限時 15 秒、吃碰限時 8 秒，逾時會不做判斷地打出剛摸的牌或放棄；工具列取消「計時」即可不限時。
+
+快捷鍵：<kbd>H</kbd> 切換有／無畫面、<kbd>P</kbd> 暫停、<kbd>.</kbd> 暫停時前進一步。
+
+## 兩種模式
+
+| | 有畫面（rendered） | 無畫面（headless） |
+| --- | --- | --- |
+| 畫面 | 畫布 1150×720 邏輯座標 | 不繪製（NullView） |
+| 節奏 | 依速度倍率停頓 | 全速，定時讓出執行緒 |
+| 你的座位 | 自己操作（可代打） | 電腦代打 |
+
+切換方式：工具列「有畫面／無畫面」、快捷鍵 <kbd>H</kbd>、畫面右上角模式鈕，或在主控台執行 `sandbox.setMode('headless')`。切換時同一將、同一局繼續進行；正在等你決定的那一步由電腦接手，切回有畫面後從下一步起又由你操作。
+
+Node 端的 `npm run sim` 用的是同一個 Session，只是容器裡只註冊無畫面模式。
+
+## 架構
+
+```
+src/
+  core/      規則引擎（純函式與同步狀態機，不碰 DOM、計時器）
+    tiles.js analysis.js scoring.js rules.js engine.js match.js rng.js contracts.js
+  ai/        電腦玩家（只讀 Observation，回傳合法 Action）
+  runtime/   Session（牌局迴圈）、人類操作控制、排程器、紀錄、不變量稽核
+  view/      畫面層：Frame → 場景（純函式）→ 畫布；點擊 → HitTarget
+  di/        DI 容器、token、兩種模式的組態
+  browser/   瀏覽器組裝點與工具列
+  cli/       無畫面模擬指令
+scripts/
+  serve.js   本機靜態伺服器（零相依）
+  build.js   打包單檔版 index.html（零相依）
+dev.html     開發版頁面：直接載入 src/ 的 ES 模組，改程式後重新整理即可（需經 npm start）
+index.html   單檔版：npm run build 由 dev.html 與 src/ 產生，可直接開檔
+preview.html 畫面預覽：逐一檢視各種局面（需經 npm start）
+```
+
+改了 `src/` 或 `dev.html` 之後執行 `npm run build`（`npm start` 也會自動執行）；`npm test` 會檢查 `index.html` 是否為最新。打包器把每個模組包成一個函式、import／export 改成模組表上的取用，分層與 DI 結構不變。
+
+資料只往一個方向流：
+
+```
+HandEngine / Match ──observe()──▶ Observation ─┐
+                                               ├─▶ Frame ──▶ ViewPort.present()
+HumanController ───────────────▶ UiState ──────┘
+畫面點擊 ──hitTest()──▶ HitTarget ──▶ Session.handleHit() ──▶ Action ──▶ HandEngine.submit()
+```
+
+- `core` 與 `ai` 不 import 任何畫面或執行環境的程式碼；`view` 只讀契約資料（`src/core/contracts.js`），不會改牌局狀態。這些規則由 `test/architecture.test.js` 掃描 import 自動檢查。
+- `Session` 不 import 任何畫面或排程的具體實作，只拿到建構參數：`agents`、`modeProvider(mode) → {view, scheduler}`、`eventLog`、`clock`。
+
+### DI 組態
+
+```js
+import { Container } from './src/di/container.js';
+import { registerCore, registerHeadless } from './src/di/profiles.js';
+import { TOKENS, viewToken } from './src/di/tokens.js';
+
+const c = new Container();
+registerCore(c, { mode: 'headless', humanSeat: null, viewer: -1, matchLimit: 5, rules: { rounds: 1 } });
+registerHeadless(c);
+
+// 換掉任何一層：在 resolve session 之前重新註冊該 token
+c.register(TOKENS.agents, () => [myAgent, ...threeBots]);
+c.register(viewToken('headless'), () => ({ name: 'mine', present(frame, events) { /* ... */ } }));
+
+await c.resolve(TOKENS.session).start();
+```
+
+瀏覽器組裝點（`src/browser/main.js`）多呼叫一次 `registerRendered(c, { createView })` 提供畫布；有畫面模式的畫布在第一次切過去時才建立。
+
+| token | 內容 |
+| --- | --- |
+| `config` | 沙盒設定（模式、種子、人類座位、速度、規則覆寫…） |
+| `clock` | 時鐘，測試可換假時鐘 |
+| `matchFactory` | `({seed, rules}) => Match` |
+| `botFactory` | `(seat) => Agent` |
+| `human` / `humanAgent` | 人類操作狀態機、人類座位的 Agent |
+| `agents` | 四個座位的 Agent |
+| `eventLog` | 事件紀錄 |
+| `auditor` | 不變量稽核（`audit: true` 時啟用） |
+| `view:rendered` / `view:headless` | 兩種模式的畫面 |
+| `scheduler:rendered` / `scheduler:headless` | 兩種模式的節奏 |
+| `modeProvider` / `session` | 模式切換、牌局迴圈 |
+
+## 比例與座標
+
+畫面一律用 1150×720 的邏輯座標排版（`src/view/layout.js`），畫布再依視窗等比例縮放；工具列勾「1:1」則固定為 1150×720 CSS 像素。手牌、副露、牌河、花牌、動作按鈕、可吃碰時放大的那張牌、倒數、剩餘張數等位置都依參考畫面量測。
+
+倒數圓盤固定在桌面中央（輪到別家倒數時，圓盤外緣有箭頭指向那家）；左右兩家的牌河每排 6 格，牌河再長也不會被圓盤蓋住。
+
+想自己比對：工具列「疊圖 → 選圖」載入本機的參考截圖，調整透明度疊在牌桌上（圖片只在瀏覽器內使用，不會上傳或存進專案）。
+
+## 給外部程式的 API
+
+頁面載入後有 `window.sandbox`：
+
+| 方法 | 說明 |
+| --- | --- |
+| `getState()` | `{status, frame}`：目前狀態與畫面資料 |
+| `getGroundTruth()` | 畫面上每張牌、按鈕、數字的種類與邏輯座標（給影像辨識比對） |
+| `setMode('rendered' \| 'headless')` | 切換模式 |
+| `act(action)` | 以程式送出你的動作，例如 `{type:'discard', tile: 37}`、`{type:'pass'}` |
+| `newMatch({seed, rounds, scenario})` | 重開一將；`scenario` 可固定第一局的莊家、配牌與摸牌順序（見下方） |
+| `pause()` `resume()` `step()` `setSpeed(x)` `setAutoPlay(bool)` | 控制節奏 |
+| `captureFrame()` | 目前畫面 PNG（Blob） |
+| `getLog()` | NDJSON 事件紀錄 |
+
+### 固定牌序重現局面
+
+```js
+// 你當莊，配牌已聽 9 條，第一張摸到東；之後三家依序摸 1s、1s、1s，你再摸 2s
+sandbox.newMatch({
+  seed: 'ready-demo',
+  scenario: { dealer: 0, hands: ['1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 4p 5p 6p 9s'], draws: 'E 1s 1s 1s 2s' },
+});
+```
+
+`hands[s]` 是座位 s 的配牌（最多 16 張，可只寫部分），`draws` 是開局後依序從牌頭摸到的牌，`back` 是依序從牌尾補到的牌；其餘位置依種子洗亂補滿。牌的寫法：`123m` 萬、`456p` 筒、`789s` 條、`E S W N` 東南西北、`C F P` 中發白、`f1`..`f8` 春夏秋冬梅蘭菊竹。程式端可直接用 `src/core/wall.js` 的 `buildWall()`。
+
+### 事件紀錄
+
+一行一筆 JSON：
+
+```
+{"t":"event","match":1,"hand":3,"seq":57,"type":"discard","seat":2,"tile":91,"data":{"ready":false}}
+{"t":"decision","match":1,"hand":3,"seat":0,"kind":"claim","action":{"type":"pong"},"by":"玩家"}
+{"t":"handEnd","match":1,"hand":3,"seed":"demo","result":{"type":"win","winner":0,"tai":5,...}}
+{"t":"matchEnd","match":1,"seed":"demo","scores":[4300,-1200,-2600,-500],"hands":17}
+```
+
+牌 id：一般牌 `id = 牌種 × 4 + 第幾張`（0..135），花牌 136..143；牌種編號見 `src/core/tiles.js`。同一個種子、同樣的決定會得到完全相同的紀錄。
+
+## 測試
+
+`npm test` 涵蓋：向聽數與聽牌（含隨機交叉驗證）、台數計算、行牌限制（攔胡、過水、換牌、上家明槓、吃碰後開槓、海底剩三張）、搶槓、槓上開花、八仙過海、七搶一、數百局隨機牌局的牌數守恆與輸贏總和、DI 容器、人類操作流程（吃的組合、聽牌、逾時、代打接手）、模式中途切換、暫停與單步、命令列模擬、畫面層的版面與點擊區域，以及：
+
+- 分層：掃描 `src/` 的 import，邏輯層不碰畫面、DI 與瀏覽器物件（`test/architecture.test.js`）
+- 畫面與牌局一致：以 DI 換上檢查用畫面跑完整牌局，每一幀比對手牌、副露、牌河、花牌、剩餘張數（`test/integration/render-consistency.test.js`）
+- 單檔版打包與 `index.html` 是否為最新（`test/build.test.js`）

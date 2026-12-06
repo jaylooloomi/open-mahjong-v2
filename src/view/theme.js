@@ -1,0 +1,62 @@
+// @ts-check
+/**
+ * 本沙盒的原創配色與字型。只放純資料，畫面層各處共用。
+ * 不使用參考遊戲的角色、背景、牌背顏色或按鈕外觀。
+ */
+
+export const FONTS = Object.freeze({
+  ui: '"Microsoft JhengHei","PingFang TC","Noto Sans TC","Heiti TC",sans-serif',
+  tile: '"DFKai-SB","BiauKai","KaiTi","STKaiti","Kaiti TC",serif',
+});
+
+export const THEME = Object.freeze({
+  background: Object.freeze({ outer: '#071b22', inner: '#0f3b40' }),
+  felt: Object.freeze({ center: '#1f6b5f', mid: '#17534c', edge: '#0c3133', rim: '#0a2629', line: 'rgba(212,168,75,0.22)' }),
+  tile: Object.freeze({
+    face: '#f8f4e9',
+    faceShade: '#e7dfcb',
+    outline: 'rgba(20,30,40,0.55)',
+    back: '#1f3d73',
+    backLight: '#2f5aa0',
+    backDark: '#13284f',
+    shadow: 'rgba(0,0,0,0.32)',
+    dim: 'rgba(10,20,25,0.42)',
+    selected: '#6ff2c8',
+    latest: '#5fd7ff',
+    win: '#ffd166',
+  }),
+  ink: Object.freeze({
+    navy: '#1b2747',
+    red: '#b3261e',
+    green: '#1e7a46',
+    blue: '#1f4e9c',
+    white: '#2a5caa',
+  }),
+  flower: Object.freeze(['#2e7d32', '#c62828', '#d35400', '#1565c0', '#ad1457', '#6a1b9a', '#9a6b00', '#00695c']),
+  panel: Object.freeze({
+    fill: 'rgba(12,20,28,0.9)',
+    fillSoft: 'rgba(12,20,28,0.72)',
+    border: '#d4a84b',
+    text: '#eef2f5',
+    muted: '#9fb0bd',
+    gold: '#f2c86b',
+    positive: '#7ee2a8',
+    negative: '#ff8a80',
+  }),
+  accent: Object.freeze({ mint: '#6ff2c8', cyan: '#5fd7ff', amber: '#ffb74d' }),
+  buttons: Object.freeze({
+    chow: Object.freeze(['#5cc46a', '#1b6b2a']),
+    pong: Object.freeze(['#4aa3f0', '#0d47a1']),
+    kong: Object.freeze(['#b05ad0', '#4a148c']),
+    ready: Object.freeze(['#ffca4a', '#d35400']),
+    win: Object.freeze(['#ff5a4f', '#8e0000']),
+    disabled: Object.freeze(['#454c55', '#262b31']),
+    disabledText: '#8a939d',
+    cancel: Object.freeze(['#55656f', '#2c373e']),
+  }),
+});
+
+/** 組 canvas font 字串。 */
+export function font(/** @type {number} */ size, /** @type {'ui'|'tile'} */ family = 'ui', /** @type {string|number} */ weight = 'normal') {
+  return `${weight} ${Math.round(size * 100) / 100}px ${FONTS[family]}`;
+}

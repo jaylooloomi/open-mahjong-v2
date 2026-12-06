@@ -1,0 +1,629 @@
+// @ts-check
+/**
+ * 牌局執行環境：把邏輯層（Match / HandEngine）、Agent、畫面（ViewPort）與節奏（Scheduler）接起來。
+ *
+ * Session 不 import 任何畫面或排程的具體實作，全部由建構參數注入（見 src/di/profiles.js）。
+ * 模式切換時向 modeProvider 取得另一組 view / scheduler：
+ *   rendered：畫布 + 真實停頓 + 人類可操作
+ *   headless：不繪製 + 全速 + 人類座位由電腦代打
+ * 牌局本身（Match、HandEngine）在切換前後是同一個物件，不會重開。
+ */
+import { idleHumanUi } from './human.js';
+import { Gate, sleep } from './scheduler.js';
+
+/** @typedef {import('../core/contracts.js').Action} Action */
+/** @typedef {import('../core/contracts.js').DecisionRequest} DecisionRequest */
+/** @typedef {import('../core/contracts.js').Frame} Frame */
+/** @typedef {import('../core/contracts.js').GameEvent} GameEvent */
+/** @typedef {import('../core/contracts.js').HandResult} HandResult */
+/** @typedef {import('../core/contracts.js').HitTarget} HitTarget */
+/** @typedef {import('../core/contracts.js').UiState} UiState */
+/** @typedef {import('../core/contracts.js').ViewPort} ViewPort */
+/** @typedef {import('../core/match.js').Match} Match */
+/** @typedef {import('../ai/bots.js').Agent} Agent */
+/** @typedef {import('./scheduler.js').Scheduler} Scheduler */
+/** @typedef {import('./scheduler.js').Clock} Clock */
+/** @typedef {import('./event-log.js').EventLog} EventLog */
+/** @typedef {import('./human.js').HumanController} HumanController */
+/** @typedef {import('./human.js').HumanSeatAgent} HumanSeatAgent */
+/** @typedef {'rendered'|'headless'} Mode */
+
+/**
+ * @typedef {Object} Auditor
+ * @property {(hand: import('../core/engine.js').HandEngine) => void} afterStep
+ * @property {(match: Match, result: HandResult) => void} afterHand
+ */
+
+/**
+ * @typedef {Object} SessionConfig
+ * @property {Mode} mode
+ * @property {string} seed                 第一將的種子；之後依序加 #2、#3…
+ * @property {number|null} humanSeat       人類座位；null = 四家都是電腦
+ * @property {number} viewer               畫面以哪個座位的視角呈現；-1 = 旁觀（全部公開）
+ * @property {number|null} matchLimit      跑幾將後停止；null = 一直跑
+ * @property {number} settlementSeconds    有畫面時結算面板自動繼續的秒數；0 = 等點擊
+ * @property {number} matchEndSeconds      有畫面時一將結束後自動開新將的秒數；0 = 等點擊
+ * @property {boolean} autoPlay            人類座位是否由電腦代打
+ * @property {number} speed                有畫面時的速度倍率
+ * @property {Record<string, unknown>} [rules]  規則覆寫（例如 {rounds: 1}）
+ */
+
+/**
+ * @typedef {Object} MatchOptions
+ * @property {string} seed
+ * @property {Record<string, unknown>} [rules]
+ * @property {number|null} [startingDealer]   固定起始莊家
+ * @property {number[][]} [wallOrders]        固定前幾局的牌序
+ */
+
+class Aborted extends Error {
+  constructor() {
+    super('session aborted');
+    this.name = 'Aborted';
+  }
+}
+
+/** @returns {SessionStats} */
+function emptyStats() {
+  return {
+    matches: 0, hands: 0, draws: 0, wins: [0, 0, 0, 0], selfDraws: [0, 0, 0, 0], dealIns: [0, 0, 0, 0],
+    taiTotal: 0, maxTai: 0, totals: [0, 0, 0, 0], decisions: 0, startedAt: 0, elapsedMs: 0,
+  };
+}
+
+/**
+ * @typedef {Object} SessionStats
+ * @property {number} matches      已結束的將數
+ * @property {number} hands        已結束的局數
+ * @property {number} draws        流局數
+ * @property {number[]} wins
+ * @property {number[]} selfDraws
+ * @property {number[]} dealIns    放槍（含被搶槓、被七搶一）
+ * @property {number} taiTotal
+ * @property {number} maxTai
+ * @property {number[]} totals     跨將累計輸贏
+ * @property {number} decisions
+ * @property {number} startedAt
+ * @property {number} elapsedMs
+ */
+
+export class Session {
+  /**
+   * @param {Object} deps
+   * @param {(options: MatchOptions) => Match} deps.createMatch
+   * @param {Agent[]} deps.agents                      四個座位的 Agent（人類座位放 HumanSeatAgent）
+   * @param {(mode: Mode) => {view: ViewPort, scheduler: Scheduler}} deps.modeProvider
+   * @param {EventLog} deps.eventLog
+   * @param {Clock} deps.clock
+   * @param {SessionConfig} deps.config
+   * @param {HumanController|null} [deps.human]
+   * @param {HumanSeatAgent|null} [deps.humanAgent]
+   * @param {Auditor|null} [deps.auditor]
+   */
+  constructor({ createMatch, agents, modeProvider, eventLog, clock, config, human = null, humanAgent = null, auditor = null }) {
+    if (agents.length !== 4) throw new RangeError('需要四個座位的 Agent');
+    this.createMatch = createMatch;
+    this.agents = agents;
+    this.modeProvider = modeProvider;
+    this.eventLog = eventLog;
+    this.clock = clock;
+    this.config = { ...config };
+    this.human = human;
+    this.humanAgent = humanAgent;
+    this.auditor = auditor;
+
+    /** @type {Match|null} */
+    this.match = null;
+    this.matchSerial = 0;
+    this.autoPlay = config.autoPlay;
+    this.speed = config.speed;
+    this.gate = new Gate();
+    this.panels = { scoreboard: false, settings: false };
+    /** @type {{result: HandResult, countdown: number|null}|null} */
+    this.settlement = null;
+    /** @type {string|null} */
+    this.toastText = null;
+    /** @type {unknown} */
+    this.toastHandle = null;
+    /** @type {(() => void)|null} */
+    this.continueWaiter = null;
+    /** @type {Error|null} */
+    this.error = null;
+    this.stats = emptyStats();
+    /** @type {GameEvent[]} */
+    this.lastEvents = [];
+    /** @type {Set<(type: string) => void>} */
+    this.listeners = new Set();
+    this.abort = new AbortController();
+    /** 停止或切換模式時中止，叫醒所有停頓與倒數（每次中止後換新的） */
+    this.interrupt = new AbortController();
+    /** @type {'settlement'|'matchEnd'|null} */
+    this.waitingFor = null;
+    this.matchClosed = false;
+    /** 下一將使用的固定牌序與起始莊家（只套用一次） @type {{startingDealer?: number|null, wallOrders?: number[][]}|null} */
+    this.pendingScenario = null;
+    /** @type {Promise<void>|null} */
+    this.loopPromise = null;
+
+    /** @type {Mode} */
+    this.mode = config.mode;
+    const { view, scheduler } = modeProvider(config.mode);
+    this.view = view;
+    this.scheduler = scheduler;
+    scheduler.setSpeed?.(this.speed);
+
+    human?.onChange(() => this.refresh());
+    human?.onToast((text) => this.toast(text));
+  }
+
+  // ------------------------------------------------------------ 生命週期
+
+  /** 開始（或繼續）跑牌局迴圈；回傳迴圈結束的 promise */
+  start() {
+    if (!this.loopPromise) {
+      const signal = this.abort.signal;
+      this.loopPromise = this.loop(signal).finally(() => { this.loopPromise = null; });
+    }
+    return this.loopPromise;
+  }
+
+  /** 停止迴圈並等它結束 */
+  async stop() {
+    this.abort.abort();
+    this.wake();
+    this.continueWaiter?.();
+    this.humanAgent?.cancel();
+    this.human?.end();
+    const running = this.loopPromise;
+    if (running) await running.catch(() => {});
+    this.abort = new AbortController();
+  }
+
+  /**
+   * 重新開一將（可換種子、規則，或用固定牌序重現局面）。
+   * @param {{seed?: string, rules?: Record<string, unknown>, scenario?: {startingDealer?: number|null, wallOrders?: number[][]}}} [options]
+   */
+  async newMatch({ seed, rules, scenario } = {}) {
+    await this.stop();
+    if (seed !== undefined) this.config.seed = String(seed);
+    if (rules !== undefined) this.config.rules = { ...rules };
+    this.pendingScenario = scenario ?? null;
+    this.match = null;
+    this.matchSerial = 0;
+    this.settlement = null;
+    this.panels = { scoreboard: false, settings: false };
+    this.error = null;
+    this.gate.resume();
+    this.human?.setTimerPaused(false);
+    this.notify('newMatch');
+    return this.start();
+  }
+
+  /** 清空統計 */
+  resetStats() {
+    this.stats = emptyStats();
+    this.notify('stats');
+  }
+
+  // ------------------------------------------------------------ 模式與控制
+
+  /** @param {Mode} mode */
+  setMode(mode) {
+    if (mode !== 'rendered' && mode !== 'headless') throw new RangeError(`未知的模式：${mode}`);
+    if (mode === this.mode) return;
+    const { view, scheduler } = this.modeProvider(mode);
+    this.mode = mode;
+    this.view = view;
+    this.scheduler = scheduler;
+    scheduler.setSpeed?.(this.speed);
+    // 中斷目前的停頓／結算倒數，讓新模式的節奏立刻生效
+    this.wake();
+    if (mode === 'headless') {
+      void this.humanAgent?.takeover();
+      this.continueWaiter?.();
+    }
+    this.notify('mode');
+    this.refresh();
+  }
+
+  /** @param {boolean} on */
+  setAutoPlay(on) {
+    this.autoPlay = !!on;
+    if (this.autoPlay) void this.humanAgent?.takeover();
+    this.toast(this.autoPlay ? '已開啟代打' : '已關閉代打，下一步起由你操作');
+    this.notify('autoPlay');
+    this.refresh();
+  }
+
+  /** @param {number} speed */
+  setSpeed(speed) {
+    if (!(speed > 0)) throw new RangeError('速度必須大於 0');
+    this.speed = speed;
+    this.scheduler.setSpeed?.(speed);
+    this.notify('speed');
+    this.refresh();
+  }
+
+  pause() {
+    this.gate.pause();
+    this.human?.setTimerPaused(true);
+    this.notify('pause');
+    this.refresh();
+  }
+
+  resume() {
+    this.gate.resume();
+    this.human?.setTimerPaused(false);
+    this.notify('pause');
+    this.refresh();
+  }
+
+  togglePause() {
+    if (this.gate.paused) this.resume();
+    else this.pause();
+  }
+
+  /** 暫停中前進一步 */
+  step() {
+    this.gate.step();
+  }
+
+  /** 人類座位是否由真人操作 */
+  isManual() {
+    return this.mode === 'rendered' && !this.autoPlay && this.config.humanSeat !== null;
+  }
+
+  /**
+   * 畫面點擊。
+   * @param {HitTarget} hit
+   */
+  handleHit(hit) {
+    if (!hit) return;
+    switch (hit.kind) {
+      case 'top':
+        if (hit.id === 'autoPlay') this.setAutoPlay(!this.autoPlay);
+        else if (hit.id === 'scoreboard') this.togglePanel('scoreboard');
+        else if (hit.id === 'settings') this.togglePanel('settings');
+        else if (hit.id === 'mode') this.setMode(this.mode === 'rendered' ? 'headless' : 'rendered');
+        else if (hit.id === 'pause') this.togglePause();
+        return;
+      case 'settlementNext':
+        this.continueWaiter?.();
+        return;
+      case 'closePanel':
+        this.panels = { scoreboard: false, settings: false };
+        if (this.waitingFor === 'matchEnd') this.continueWaiter?.();
+        this.refresh();
+        return;
+      default:
+        this.human?.handleHit(hit);
+    }
+  }
+
+  /** @param {HitTarget} hit */
+  handleHover(hit) {
+    this.human?.handleHover(hit);
+  }
+
+  /**
+   * 以程式送出人類座位的動作（外部腳本、鍵盤）。
+   * @param {Action} action
+   */
+  act(action) {
+    if (!this.human) throw new Error('沒有人類座位');
+    this.human.act(action);
+  }
+
+  /** @param {'scoreboard'|'settings'} panel */
+  togglePanel(panel) {
+    this.panels = { scoreboard: false, settings: false, [panel]: !this.panels[panel] };
+    this.refresh();
+  }
+
+  /** @param {string} text @param {number} [ms] */
+  toast(text, ms = 1800) {
+    this.toastText = text;
+    if (this.toastHandle !== null) this.clock.clearTimeout(this.toastHandle);
+    this.toastHandle = this.clock.setTimeout(() => {
+      this.toastHandle = null;
+      this.toastText = null;
+      this.refresh();
+    }, ms);
+    this.refresh();
+  }
+
+  /** @param {(type: string) => void} fn */
+  onChange(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  /** @private @param {string} type */
+  notify(type) {
+    for (const fn of this.listeners) {
+      try { fn(type); } catch { /* 監聽者的錯誤不影響牌局 */ }
+    }
+  }
+
+  // ------------------------------------------------------------ 畫面資料
+
+  /** @returns {UiState} */
+  ui() {
+    const h = this.human?.ui ?? idleHumanUi();
+    return {
+      mode: this.mode,
+      selectedTile: h.selectedTile,
+      hoverTile: h.hoverTile,
+      promptMode: h.promptMode,
+      buttons: { ...h.buttons },
+      variants: h.variants.map((v) => ({ ...v, kinds: v.kinds.slice() })),
+      readyCandidates: h.readyCandidates.map((c) => ({ tile: c.tile, waits: c.waits.map((w) => ({ ...w })) })),
+      selectableTiles: h.selectableTiles.slice(),
+      timer: h.timer ? { ...h.timer } : null,
+      autoPlay: this.autoPlay,
+      showScoreboard: this.panels.scoreboard,
+      showSettings: this.panels.settings,
+      settlement: this.settlement ? { result: this.settlement.result, countdown: this.settlement.countdown } : null,
+      toast: this.toastText,
+      paused: this.gate.paused,
+      speedLabel: `${this.speed}×`,
+      discardAnimation: null,
+    };
+  }
+
+  /** 目前這一格畫面資料；尚未開局時為 null @returns {Frame|null} */
+  frame() {
+    if (!this.match?.hand) return null;
+    const observation = this.match.observe(this.config.viewer);
+    const seat = this.config.humanSeat;
+    if (seat !== null) observation.seats[seat].autoPlay = this.autoPlay || this.mode === 'headless';
+    return { observation, ui: this.ui() };
+  }
+
+  /** 不帶事件重畫目前狀態（操作回饋、模式切換） */
+  refresh() {
+    const frame = this.frame();
+    if (!frame) return;
+    try {
+      const done = this.view.present(frame, []);
+      if (done && typeof done.catch === 'function') done.catch((error) => this.fail(error));
+    } catch (error) {
+      this.fail(/** @type {Error} */ (error));
+    }
+  }
+
+  /** 狀態摘要（工具列、外部 API） */
+  status() {
+    const stats = this.stats;
+    const elapsed = stats.startedAt ? this.clock.now() - stats.startedAt : 0;
+    return {
+      mode: this.mode,
+      paused: this.gate.paused,
+      autoPlay: this.autoPlay,
+      speed: this.speed,
+      seed: this.config.seed,
+      matchSeed: this.match?.seed ?? null,
+      matchSerial: this.matchSerial,
+      handNumber: this.match?.handNumber ?? 0,
+      running: this.loopPromise !== null,
+      waitingForHuman: this.human?.waiting ?? false,
+      error: this.error ? this.error.message : null,
+      stats: { ...stats, wins: stats.wins.slice(), selfDraws: stats.selfDraws.slice(), dealIns: stats.dealIns.slice(), totals: stats.totals.slice(), elapsedMs: elapsed },
+    };
+  }
+
+  // ------------------------------------------------------------ 迴圈
+
+  /** @private @param {AbortSignal} signal */
+  async loop(signal) {
+    if (!this.stats.startedAt) this.stats.startedAt = this.clock.now();
+    try {
+      while (!signal.aborted) {
+        if (this.match?.over) {
+          if (!this.matchClosed) {
+            this.matchClosed = true;
+            await this.finishMatch(this.match, signal);
+          }
+          if (this.config.matchLimit !== null && this.stats.matches >= this.config.matchLimit) break;
+          this.match = null;
+        }
+        if (!this.match) {
+          this.matchSerial++;
+          const seed = this.matchSerial === 1 ? this.config.seed : `${this.config.seed}#${this.matchSerial}`;
+          const scenario = this.pendingScenario;
+          this.pendingScenario = null;
+          this.match = this.createMatch({ seed, rules: this.config.rules, ...(scenario ?? {}) });
+          this.matchClosed = false;
+          this.notify('match');
+        }
+        await this.playHand(this.match, signal);
+      }
+    } catch (error) {
+      if (error instanceof Aborted) return;
+      this.fail(/** @type {Error} */ (error));
+      throw error;
+    } finally {
+      this.stats.elapsedMs = this.clock.now() - this.stats.startedAt;
+      this.eventLog.flush?.();
+    }
+  }
+
+  /** @private @param {Error} error */
+  fail(error) {
+    if (this.error) return;
+    this.error = error;
+    this.notify('error');
+  }
+
+  /** @private @param {AbortSignal} signal */
+  check(signal) {
+    if (signal.aborted) throw new Aborted();
+  }
+
+  /** 叫醒目前所有停頓與倒數 @private */
+  wake() {
+    this.interrupt.abort();
+    this.interrupt = new AbortController();
+  }
+
+  /** @private @param {import('./scheduler.js').PaceKind} kind @param {AbortSignal} signal */
+  async pace(kind, signal) {
+    await this.scheduler.pace(kind, this.interrupt.signal);
+    this.check(signal);
+  }
+
+  /** @private @param {Match} match @param {AbortSignal} signal */
+  async playHand(match, signal) {
+    let hand = match.hand;
+    if (!hand || match.handFinished) {
+      hand = match.startHand();
+      await this.flush(match, signal);
+      await this.pace('deal', signal);
+    }
+    while (hand.phase !== 'end') {
+      await this.gate.wait(signal);
+      this.check(signal);
+      const requests = hand.pending();
+      if (!requests.length) throw new Error(`牌局卡住：階段 ${hand.phase} 沒有待決定的座位`);
+      const actions = await Promise.all(requests.map((req) => this.decide(match, req, signal)));
+      this.check(signal);
+      requests.forEach((req, i) => {
+        hand.submit(req.seat, actions[i]);
+        this.stats.decisions++;
+        this.eventLog.write({
+          t: 'decision', match: this.matchSerial, hand: match.handNumber, seat: req.seat, kind: req.kind,
+          action: actions[i], by: this.agents[req.seat].name,
+        });
+      });
+      this.auditor?.afterStep(hand);
+      const events = await this.flush(match, signal);
+      if (events.some((e) => e.type === 'chow' || e.type === 'pong' || e.type === 'kong' || e.type === 'robKong')) {
+        await this.pace('claim', signal);
+      }
+    }
+    if (match.handFinished) return; // 停止後重新開始時，上一局已結算
+    const result = match.finishHand();
+    this.auditor?.afterHand(match, result);
+    this.record(result);
+    this.eventLog.write({ t: 'handEnd', match: this.matchSerial, hand: match.handNumber, seed: match.seed, result: summarize(result) });
+    await this.settle(result, signal);
+  }
+
+  /** @private @param {Match} match @param {DecisionRequest} req @param {AbortSignal} signal @returns {Promise<Action>} */
+  async decide(match, req, signal) {
+    const agent = this.agents[req.seat];
+    const manual = agent === this.humanAgent && this.isManual();
+    if (!manual && req.kind === 'turn') await this.pace('think', signal);
+    this.check(signal);
+    const obs = match.observe(req.seat);
+    return agent.decide(obs, req);
+  }
+
+  /** @private @param {Match} match @param {AbortSignal} signal */
+  async flush(match, signal) {
+    const hand = /** @type {import('../core/engine.js').HandEngine} */ (match.hand);
+    const events = hand.drainEvents();
+    for (const event of events) {
+      this.eventLog.write({ t: 'event', match: this.matchSerial, hand: match.handNumber, ...event });
+    }
+    this.lastEvents = events;
+    if (this.view.needsFrames !== false) {
+      const frame = /** @type {Frame} */ (this.frame());
+      await this.view.present(frame, events);
+    }
+    this.check(signal);
+    return events;
+  }
+
+  /** @private @param {HandResult} result */
+  record(result) {
+    const s = this.stats;
+    s.hands++;
+    for (let i = 0; i < 4; i++) s.totals[i] += result.deltas[i];
+    if (result.type === 'draw' || result.winner === null) {
+      s.draws++;
+      return;
+    }
+    s.wins[result.winner]++;
+    if (result.winType === 'tsumo') s.selfDraws[result.winner]++;
+    if (result.loser !== null) s.dealIns[result.loser]++;
+    s.taiTotal += result.tai;
+    s.maxTai = Math.max(s.maxTai, result.tai);
+  }
+
+  /** @private @param {HandResult} result @param {AbortSignal} signal */
+  async settle(result, signal) {
+    const realtime = this.scheduler.realtime;
+    const seconds = this.config.settlementSeconds;
+    this.settlement = { result, countdown: realtime && seconds > 0 ? seconds : null };
+    this.notify('settlement');
+    await this.flush(/** @type {Match} */ (this.match), signal);
+    if (realtime) {
+      this.waitingFor = 'settlement';
+      await this.waitForContinue(seconds, (left) => {
+        if (this.settlement) this.settlement.countdown = left;
+      }, signal).finally(() => { this.waitingFor = null; });
+    }
+    this.settlement = null;
+  }
+
+  /** @private @param {Match} match @param {AbortSignal} signal */
+  async finishMatch(match, signal) {
+    this.stats.matches++;
+    this.eventLog.write({ t: 'matchEnd', match: this.matchSerial, seed: match.seed, scores: match.scores.slice(), hands: match.handNumber });
+    this.notify('matchEnd');
+    if (!this.scheduler.realtime) return;
+    this.panels = { scoreboard: true, settings: false };
+    this.toast('這一將結束，點畫面繼續下一將', 4000);
+    this.refresh();
+    this.waitingFor = 'matchEnd';
+    await this.waitForContinue(this.config.matchEndSeconds, () => {}, signal).finally(() => { this.waitingFor = null; });
+    this.panels = { scoreboard: false, settings: false };
+  }
+
+  /**
+   * 等玩家點「繼續」、倒數結束、切到無畫面或中止。
+   * @private @param {number} seconds @param {(left: number) => void} onTick @param {AbortSignal} signal
+   */
+  async waitForContinue(seconds, onTick, signal) {
+    const stop = this.interrupt.signal;
+    let resolved = false;
+    /** @type {() => void} */
+    let release = () => {};
+    const clicked = new Promise((resolve) => {
+      release = () => {
+        if (resolved) return;
+        resolved = true;
+        stop.removeEventListener('abort', release);
+        resolve(undefined);
+      };
+    });
+    this.continueWaiter = release;
+    stop.addEventListener('abort', release, { once: true });
+    if (stop.aborted || signal.aborted) release();
+    let left = seconds;
+    const countdown = async () => {
+      while (!resolved && seconds > 0) {
+        await sleep(this.clock, 1000, stop);
+        if (resolved) return;
+        if (this.gate.paused) continue;
+        left--;
+        onTick(left);
+        this.refresh();
+        if (left <= 0) release();
+      }
+    };
+    void countdown();
+    await clicked;
+    this.continueWaiter = null;
+    this.check(signal);
+  }
+}
+
+/** 紀錄用的結果摘要（不含四家亮牌） @param {HandResult} result */
+function summarize(result) {
+  return {
+    type: result.type, winner: result.winner, winType: result.winType, loser: result.loser, tile: result.tile,
+    items: result.items, tai: result.tai, dealerTai: result.dealerTai, deltas: result.deltas,
+  };
+}

@@ -1,0 +1,233 @@
+// @ts-check
+/**
+ * 邏輯層與渲染層之間的資料契約（只有型別說明與常數，沒有執行邏輯）。
+ *
+ * 規則：
+ *   - src/core、src/ai 只產生這些純資料，不碰 DOM、計時器或畫布。
+ *   - src/view 只讀這些資料產生畫面，不修改牌局狀態。
+ *   - 兩邊透過 runtime 層組裝，實作由 DI 容器注入（見 src/di）。
+ *
+ * 座位 seat 是 0..3 的固定編號，行牌順序 0→1→2→3→0（逆時針）。
+ * 對觀看者 viewer 而言：下家 = (viewer+1)%4 坐右邊，對家 = (viewer+2)%4 坐上方，
+ * 上家 = (viewer+3)%4 坐左邊。畫面相對位置 = (seat - viewer + 4) % 4：0 下、1 右、2 上、3 左。
+ */
+
+export const PHASE = Object.freeze({
+  DEAL: 'deal',
+  TURN: 'turn',
+  CLAIM: 'claim',
+  ROB_KONG: 'robKong',
+  END: 'end',
+});
+
+export const ACTION = Object.freeze({
+  DISCARD: 'discard',
+  TSUMO: 'tsumo',
+  CONCEALED_KONG: 'concealedKong',
+  ADDED_KONG: 'addedKong',
+  RON: 'ron',
+  PONG: 'pong',
+  KONG: 'kong',
+  CHOW: 'chow',
+  PASS: 'pass',
+});
+
+/**
+ * @typedef {(
+ *   {type:'discard', tile:number, ready?:boolean} |
+ *   {type:'tsumo'} |
+ *   {type:'concealedKong', kind:number} |
+ *   {type:'addedKong', kind:number} |
+ *   {type:'ron'} |
+ *   {type:'pong'} |
+ *   {type:'kong'} |
+ *   {type:'chow', base:number} |
+ *   {type:'pass'}
+ * )} Action
+ * discard 的 ready=true 表示打出這張牌同時宣告聽牌。
+ * chow 的 base 是順子最小的牌種，例如吃成 345 萬時 base = 2（3m 的牌種）。
+ * kong 是槓別人打出的牌（明槓）；concealedKong 暗槓；addedKong 加槓（補槓）。
+ */
+
+/**
+ * @typedef {Object} DecisionRequest
+ * @property {'turn'|'claim'|'robKong'} kind  turn：自己摸牌或吃碰後；claim：別人打牌後；robKong：別人加槓時可搶槓
+ * @property {number} seat
+ * @property {Action[]} options               所有合法動作（含 pass，turn 時不含 pass）
+ * @property {number|null} tile               claim / robKong 時可取的那張牌 id
+ * @property {number|null} fromSeat           claim / robKong 時出牌或加槓的座位
+ * @property {number[]} forbiddenDiscards     吃碰後不能打的牌 id（已從 options 排除，供畫面標示）
+ */
+
+/**
+ * @typedef {Object} MeldView
+ * @property {'chow'|'pong'|'kong'} type
+ * @property {'exposed'|'concealed'|'added'|null} kong  槓的種類；非槓為 null
+ * @property {(number|null)[]} tiles  實體牌 id，順序即畫面由左到右；null = 對其他人蓋住的暗槓牌
+ * @property {number|null} claimedTile  從別人取得的那張牌 id（暗槓為 null）
+ * @property {number|null} fromSeat     那張牌來自哪個座位
+ */
+
+/**
+ * @typedef {Object} DiscardView
+ * @property {number} tile
+ * @property {boolean} claimed        已被吃碰槓胡拿走（畫面上通常不再顯示或淡化）
+ * @property {boolean} readyDeclared  打這張時宣告聽牌（畫面可橫放或標記）
+ */
+
+/**
+ * @typedef {Object} SeatView
+ * @property {number} seat
+ * @property {string} name
+ * @property {number} wind              門風 0 東 1 南 2 西 3 北
+ * @property {boolean} isDealer
+ * @property {number} score             本將累計輸贏
+ * @property {number} concealedCount    暗手張數（含剛摸到的牌）
+ * @property {number[]|null} hand       暗手實體 id（已排序，不含 drawn）；看不到時為 null
+ * @property {number|null} drawn        剛摸到的牌 id（只有自己或公開時可見）
+ * @property {boolean} hasDrawnTile     是否有一張分開放的「剛摸／待打」牌（所有人可見，供版面留空位）
+ * @property {MeldView[]} melds         明牌組，依成立順序
+ * @property {number[]} flowers         花牌 id，依取得順序
+ * @property {DiscardView[]} discards   牌河，依打出順序
+ * @property {{declared:boolean, earth:boolean}} ready  是否已宣告聽牌；earth = 地聽
+ * @property {boolean} autoPlay         是否由電腦代打
+ */
+
+/**
+ * @typedef {Object} TaiItem
+ * @property {string} name   台數名稱，例如「門清自摸」「碰碰胡」
+ * @property {number} tai
+ */
+
+/**
+ * @typedef {Object} Payment
+ * @property {number} from
+ * @property {number} to
+ * @property {number} tai       這筆付款的總台數（含莊家台）
+ * @property {number} amount    底 + 台 × 台價
+ */
+
+/**
+ * @typedef {Object} HandResult
+ * @property {'win'|'draw'} type
+ * @property {number|null} winner
+ * @property {'tsumo'|'ron'|'robKong'|'eightFlowers'|'robFlower'|null} winType
+ * @property {number|null} loser        放槍、被搶槓或被七搶一的座位；自摸為 null
+ * @property {number|null} tile         胡的那張牌 id
+ * @property {TaiItem[]} items          不含莊家台的牌型明細
+ * @property {number} tai               items 合計
+ * @property {number} dealerTai         莊家與連莊台（1 + 2×連莊數），莊家有參與的那筆付款才加
+ * @property {Payment[]} payments
+ * @property {number[]} deltas          四家這局輸贏
+ * @property {Array<{hand:number[], melds:MeldView[], flowers:number[]}>} revealed  四家亮牌
+ */
+
+/**
+ * @typedef {Object} HistoryEntry
+ * @property {number} handNumber
+ * @property {number} roundWind
+ * @property {number} roundHand
+ * @property {number} dealer
+ * @property {number} dealerStreak
+ * @property {'win'|'draw'} type
+ * @property {number|null} winner
+ * @property {number|null} loser
+ * @property {string|null} winType
+ * @property {number} tai
+ * @property {number[]} deltas
+ */
+
+/**
+ * @typedef {Object} MatchView
+ * @property {string[]} names
+ * @property {number[]} scores           本將累計
+ * @property {number} startingChips      起始籌碼（畫面顯示 籌碼 = 起始 + 累計）
+ * @property {number} handNumber         第幾局（1 起算）
+ * @property {number} roundWind          圈風 0 東..3 北
+ * @property {number} roundHand          這一圈的第幾局 0..3（東局、南局、西局、北局）
+ * @property {number} dealer
+ * @property {number} dealerStreak       連莊數
+ * @property {number} base               底
+ * @property {number} perTai             每台
+ * @property {number} roundsTotal        這一將共幾圈
+ * @property {boolean} over
+ * @property {string} seed
+ * @property {HistoryEntry[]} history
+ */
+
+/**
+ * @typedef {Object} Observation
+ * @property {number} viewer            觀看座位；-1 = 旁觀（全部公開）
+ * @property {'deal'|'turn'|'claim'|'robKong'|'end'} phase
+ * @property {number} turnSeat          目前行動的座位
+ * @property {{remaining:number, drawable:number, reserve:number}} wall  drawable = 還能摸的張數（畫面上的剩餘牌數）
+ * @property {SeatView[]} seats         依座位編號 0..3
+ * @property {{seat:number, tile:number}|null} lastDiscard  最近一張仍在牌河上的捨牌
+ * @property {DecisionRequest|null} request   viewer 目前要做的決定
+ * @property {HandResult|null} result
+ * @property {MatchView} match
+ */
+
+/**
+ * 給畫面層的介面狀態（由 runtime 的人類控制器維護，畫面只讀）。
+ * @typedef {Object} UiState
+ * @property {'rendered'|'headless'} mode
+ * @property {number|null} selectedTile   手牌中被選起（上浮）的牌 id
+ * @property {number|null} hoverTile
+ * @property {'none'|'main'|'variants'|'ready'} promptMode
+ *   none：沒有動作列；main：顯示 吃碰槓聽胡＋取消；variants：顯示吃或槓的選項；ready：正在選要打哪張來宣告聽牌
+ * @property {{chow:boolean, pong:boolean, kong:boolean, ready:boolean, win:boolean, winLabel:'胡'|'自摸', cancel:boolean}} buttons
+ * @property {Array<{id:string, label:string, kinds:number[], action:Action}>} variants  吃／槓的可選組合
+ * @property {Array<{tile:number, waits:Array<{kind:number, remaining:number}>}>} readyCandidates  打出後可聽牌的牌與聽張
+ * @property {number[]} selectableTiles   目前可點選打出的手牌 id
+ * @property {{seat:number, seconds:number}|null} timer
+ * @property {boolean} autoPlay           代打
+ * @property {boolean} showScoreboard     戰況面板
+ * @property {boolean} showSettings
+ * @property {{result:HandResult, countdown:number|null}|null} settlement  局末結算面板
+ * @property {string|null} toast          短暫提示文字
+ * @property {boolean} paused
+ * @property {string} speedLabel
+ * @property {{tile:number, fromSeat:number, progress:number}|null} discardAnimation  捨牌飛行動畫（0..1）
+ */
+
+/**
+ * runtime 交給畫面層的一格畫面資料。
+ * @typedef {Object} Frame
+ * @property {Observation} observation
+ * @property {UiState} ui
+ */
+
+/**
+ * 畫面點擊結果（畫面層 hitTest 回傳，runtime 的人類控制器處理）。
+ * @typedef {(
+ *   {kind:'handTile', tile:number} |
+ *   {kind:'button', button:'chow'|'pong'|'kong'|'ready'|'win'|'cancel'} |
+ *   {kind:'variant', id:string} |
+ *   {kind:'top', id:'autoPlay'|'scoreboard'|'settings'|'mode'|'pause'} |
+ *   {kind:'settlementNext'} |
+ *   {kind:'closePanel'} |
+ *   null
+ * )} HitTarget
+ */
+
+/**
+ * 畫面層實作的介面（NullView、CanvasView、TextView）。
+ * @typedef {Object} ViewPort
+ * @property {string} name
+ * @property {(frame: Frame, events: GameEvent[]) => (void|Promise<void>)} present  畫出最新狀態；可播放事件動畫，結束後 resolve
+ * @property {boolean} [needsFrames]  false 表示不需要 Frame（NullView），runtime 可略過組裝畫面資料
+ * @property {() => void} [dispose]
+ */
+
+/**
+ * 牌局事件（可序列化，寫入 NDJSON）。
+ * @typedef {Object} GameEvent
+ * @property {number} seq
+ * @property {string} type  handStart | deal | flower | draw | discard | ready | chow | pong | kong | concealedKong | addedKong | robKong | win | exhaustiveDraw | settlement | matchEnd | pass
+ * @property {number} [seat]
+ * @property {number} [tile]
+ * @property {Record<string, unknown>} [data]
+ */
+
+export {};

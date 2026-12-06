@@ -1,0 +1,358 @@
+// @ts-check
+/**
+ * 瀏覽器組裝點（composition root）：建立 DI 容器、註冊兩種模式、接上工具列。
+ * 這裡是唯一同時認識 DOM、畫布實作與 Session 的地方。
+ */
+import { buildWall } from '../core/wall.js';
+import { Container } from '../di/container.js';
+import { registerCore, registerHeadless, registerRendered } from '../di/profiles.js';
+import { TOKENS, viewToken } from '../di/tokens.js';
+import { CanvasView } from '../view/canvas-view.js';
+import { buildScene, groundTruth } from '../view/scene.js';
+
+/** @typedef {import('../runtime/session.js').Session} Session */
+/** @typedef {import('../runtime/human.js').HumanController} HumanController */
+/** @typedef {import('../runtime/event-log.js').MemoryEventLog} MemoryEventLog */
+
+const STORAGE_KEY = 'omg-sandbox:settings';
+
+/**
+ * @typedef {Object} Settings
+ * @property {'rendered'|'headless'} mode
+ * @property {number} speed
+ * @property {boolean} autoPlay
+ * @property {boolean} timer
+ * @property {boolean} oneClick
+ * @property {boolean} oneToOne
+ * @property {string} seed
+ * @property {number} rounds
+ * @property {number} overlayOpacity
+ */
+
+/** @returns {Settings} */
+function loadSettings() {
+  /** @type {Settings} */
+  const defaults = {
+    mode: 'rendered', speed: 1, autoPlay: false, timer: true, oneClick: false, oneToOne: false,
+    seed: randomSeed(), rounds: 4, overlayOpacity: 40,
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+    // 模式與代打不沿用：重新整理後一律從有畫面、自己操作開始
+    return { ...defaults, ...saved, mode: defaults.mode, autoPlay: defaults.autoPlay };
+  } catch {
+    return defaults;
+  }
+}
+
+/** @param {Settings} settings */
+function saveSettings(settings) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    /* 無痕模式等情況存不了就算了 */
+  }
+}
+
+function randomSeed() {
+  return `s${Math.floor(Math.random() * 36 ** 6).toString(36).padStart(6, '0')}`;
+}
+
+/** @template {HTMLElement} T @param {string} id @returns {T} */
+function $(id) {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`頁面缺少 #${id}`);
+  return /** @type {T} */ (el);
+}
+
+/** @param {string} name @param {BlobPart} data @param {string} type */
+function download(name, data, type) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+const settings = loadSettings();
+const stage = $('stage');
+
+// ------------------------------------------------------------ DI 組裝
+
+const container = new Container();
+registerCore(container, {
+  mode: settings.mode,
+  seed: settings.seed,
+  humanSeat: 0,
+  viewer: 0,
+  speed: settings.speed,
+  autoPlay: settings.autoPlay,
+  oneClickDiscard: settings.oneClick,
+  rules: { rounds: settings.rounds },
+});
+registerHeadless(container);
+registerRendered(container, {
+  // 第一次進入有畫面模式時才建立畫布
+  createView: (c) => {
+    const view = new CanvasView({ container: stage, fixedScale: settings.oneToOne ? 1 : null });
+    view.onHit((hit) => c.resolve(TOKENS.session).handleHit(hit));
+    view.onHover((hit) => c.resolve(TOKENS.session).handleHover(hit));
+    return view;
+  },
+});
+
+/** @type {Session} */
+const session = container.resolve(TOKENS.session);
+/** @type {HumanController} */
+const human = container.resolve(TOKENS.human);
+/** @type {MemoryEventLog} */
+const eventLog = container.resolve(TOKENS.eventLog);
+human.setTimersEnabled(settings.timer);
+
+/** 有畫面模式的畫布（還沒建立時為 null） @returns {CanvasView|null} */
+function canvasView() {
+  return container.isBuilt(viewToken('rendered')) ? /** @type {CanvasView} */ (container.resolve(viewToken('rendered'))) : null;
+}
+
+// ------------------------------------------------------------ 工具列
+
+const modeButtons = { rendered: $('mode-rendered'), headless: $('mode-headless') };
+const speedSelect = /** @type {HTMLSelectElement} */ ($('speed'));
+const pauseButton = $('pause');
+const autoPlayBox = /** @type {HTMLInputElement} */ ($('auto-play'));
+const timerBox = /** @type {HTMLInputElement} */ ($('timer'));
+const oneClickBox = /** @type {HTMLInputElement} */ ($('one-click'));
+const oneToOneBox = /** @type {HTMLInputElement} */ ($('one-to-one'));
+const seedInput = /** @type {HTMLInputElement} */ ($('seed'));
+const roundsSelect = /** @type {HTMLSelectElement} */ ($('rounds'));
+const overlayFile = /** @type {HTMLInputElement} */ ($('overlay-file'));
+const overlayOpacity = /** @type {HTMLInputElement} */ ($('overlay-opacity'));
+const statusLine = $('status');
+
+speedSelect.value = String(settings.speed);
+autoPlayBox.checked = settings.autoPlay;
+timerBox.checked = settings.timer;
+oneClickBox.checked = settings.oneClick;
+oneToOneBox.checked = settings.oneToOne;
+seedInput.value = settings.seed;
+roundsSelect.value = String(settings.rounds);
+overlayOpacity.value = String(settings.overlayOpacity);
+
+/** @param {'rendered'|'headless'} mode */
+function setMode(mode) {
+  try {
+    session.setMode(mode);
+  } catch (error) {
+    alert(/** @type {Error} */ (error).message);
+  }
+}
+
+function syncControls() {
+  const mode = session.mode;
+  modeButtons.rendered.setAttribute('aria-pressed', String(mode === 'rendered'));
+  modeButtons.headless.setAttribute('aria-pressed', String(mode === 'headless'));
+  stage.classList.toggle('dimmed', mode === 'headless');
+  pauseButton.textContent = session.gate.paused ? '繼續' : '暫停';
+  autoPlayBox.checked = session.autoPlay;
+  settings.mode = mode;
+  settings.autoPlay = session.autoPlay;
+  saveSettings(settings);
+}
+
+modeButtons.rendered.addEventListener('click', () => setMode('rendered'));
+modeButtons.headless.addEventListener('click', () => setMode('headless'));
+speedSelect.addEventListener('change', () => {
+  settings.speed = Number(speedSelect.value);
+  session.setSpeed(settings.speed);
+  saveSettings(settings);
+});
+pauseButton.addEventListener('click', () => session.togglePause());
+$('step').addEventListener('click', () => session.step());
+autoPlayBox.addEventListener('change', () => session.setAutoPlay(autoPlayBox.checked));
+timerBox.addEventListener('change', () => {
+  settings.timer = timerBox.checked;
+  human.setTimersEnabled(settings.timer);
+  saveSettings(settings);
+});
+oneClickBox.addEventListener('change', () => {
+  settings.oneClick = oneClickBox.checked;
+  human.oneClickDiscard = settings.oneClick;
+  saveSettings(settings);
+});
+oneToOneBox.addEventListener('change', () => {
+  settings.oneToOne = oneToOneBox.checked;
+  canvasView()?.setFixedScale(settings.oneToOne ? 1 : null);
+  saveSettings(settings);
+});
+$('new-match').addEventListener('click', () => {
+  const seed = seedInput.value.trim() || randomSeed();
+  seedInput.value = seed;
+  settings.seed = seed;
+  settings.rounds = Number(roundsSelect.value);
+  saveSettings(settings);
+  void session.newMatch({ seed, rules: { rounds: settings.rounds } });
+});
+seedInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') $('new-match').click();
+});
+
+$('overlay-pick').addEventListener('click', () => overlayFile.click());
+/** @type {string|null} */
+let overlayUrl = null;
+overlayFile.addEventListener('change', () => {
+  const file = overlayFile.files?.[0];
+  if (!file) return;
+  if (overlayUrl) URL.revokeObjectURL(overlayUrl);
+  overlayUrl = URL.createObjectURL(file);
+  canvasView()?.setOverlay({ src: overlayUrl, opacity: Number(overlayOpacity.value) / 100 });
+  overlayFile.value = '';
+});
+overlayOpacity.addEventListener('input', () => {
+  settings.overlayOpacity = Number(overlayOpacity.value);
+  saveSettings(settings);
+  if (overlayUrl) canvasView()?.setOverlay({ src: overlayUrl, opacity: settings.overlayOpacity / 100 });
+});
+$('overlay-clear').addEventListener('click', () => {
+  canvasView()?.setOverlay(null);
+  if (overlayUrl) URL.revokeObjectURL(overlayUrl);
+  overlayUrl = null;
+});
+
+$('download-log').addEventListener('click', () => {
+  download(`omg-sandbox-${session.config.seed}.ndjson`, eventLog.toNdjson(), 'application/x-ndjson');
+});
+$('capture').addEventListener('click', async () => {
+  const view = canvasView();
+  if (!view) return alert('目前沒有畫面可以擷取（請先切到有畫面模式）');
+  const blob = await view.captureFrame();
+  download(`omg-sandbox-${session.config.seed}-${Date.now()}.png`, blob, 'image/png');
+});
+$('ground-truth').addEventListener('click', () => {
+  const truth = api.getGroundTruth();
+  if (!truth) return alert('尚未開局');
+  download(`omg-sandbox-${session.config.seed}-truth.json`, JSON.stringify(truth, null, 2), 'application/json');
+});
+
+document.addEventListener('keydown', (event) => {
+  const target = /** @type {HTMLElement} */ (event.target);
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === 'h' || event.key === 'H') setMode(session.mode === 'rendered' ? 'headless' : 'rendered');
+  else if (event.key === 'p' || event.key === 'P') session.togglePause();
+  else if (event.key === '.') session.step();
+  else return;
+  event.preventDefault();
+});
+
+// ------------------------------------------------------------ 狀態列與無畫面面板
+
+const fmt = (/** @type {number} */ n) => Math.round(n).toLocaleString('en-US');
+
+/** 最近約兩秒的局數取樣，用來算即時速率 @type {Array<{t:number, hands:number}>} */
+const samples = [];
+/** @param {number} hands */
+function handsPerSecond(hands) {
+  const now = performance.now();
+  samples.push({ t: now, hands });
+  while (samples.length > 2 && now - samples[0].t > 2000) samples.shift();
+  const first = samples[0];
+  const dt = (now - first.t) / 1000;
+  return dt > 0.2 ? (hands - first.hands) / dt : 0;
+}
+
+function renderStatus() {
+  const s = session.status();
+  const st = s.stats;
+  const wins = st.wins.reduce((a, b) => a + b, 0);
+  const perSecond = handsPerSecond(st.hands).toFixed(1);
+  const parts = [
+    `<span class="mode">${s.mode === 'rendered' ? '有畫面' : '無畫面'}</span>`,
+    `種子 ${escapeHtml(s.matchSeed ?? s.seed)}`,
+    `第 ${s.matchSerial} 將 第 ${s.handNumber} 局`,
+    `已完成 ${st.matches} 將 ${st.hands} 局（胡 ${wins}、流局 ${st.draws}）`,
+    `平均 ${wins ? (st.taiTotal / wins).toFixed(1) : '0'} 台`,
+    `每秒 ${perSecond} 局`,
+    s.paused ? '已暫停' : '',
+    s.error ? `<span class="error">錯誤：${escapeHtml(s.error)}</span>` : '',
+    '<span>快捷鍵 <kbd>H</kbd> 切換模式 <kbd>P</kbd> 暫停 <kbd>.</kbd> 單步</span>',
+  ];
+  statusLine.innerHTML = parts.filter(Boolean).join('<span aria-hidden="true">·</span>');
+
+  if (s.mode === 'headless') {
+    $('headless-progress').textContent = `第 ${s.matchSerial} 將第 ${s.handNumber} 局進行中；已完成 ${st.matches} 將、${st.hands} 局，每秒 ${perSecond} 局`;
+    const names = container.resolve(TOKENS.config).names;
+    $('headless-table').innerHTML = [
+      '<tr><th>座位</th><th>胡</th><th>自摸</th><th>放槍</th><th>累計輸贏</th></tr>',
+      ...[0, 1, 2, 3].map((i) => `<tr><td>${escapeHtml(names[i])}</td><td>${st.wins[i]}</td><td>${st.selfDraws[i]}</td><td>${st.dealIns[i]}</td><td>${fmt(st.totals[i])}</td></tr>`),
+    ].join('');
+  }
+}
+
+/** @param {string} text */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+}
+
+session.onChange((type) => {
+  if (type === 'mode' || type === 'pause' || type === 'autoPlay' || type === 'newMatch') syncControls();
+  if (type === 'error') renderStatus();
+});
+setInterval(renderStatus, 250);
+
+// ------------------------------------------------------------ 給外部程式的 API
+
+const api = {
+  container,
+  session,
+  /** 目前狀態（可 JSON 序列化） */
+  getState() {
+    return { status: session.status(), frame: session.frame() };
+  },
+  /** 目前畫面每個元素的類型、內容與邏輯座標（1150×720 座標系） */
+  getGroundTruth() {
+    const frame = session.frame();
+    return frame ? groundTruth(buildScene(frame)) : null;
+  },
+  /** @param {'rendered'|'headless'} mode */
+  setMode: (mode) => session.setMode(mode),
+  /** @param {import('../core/contracts.js').Action} action */
+  act: (action) => session.act(action),
+  /**
+   * 重開一將。scenario 可固定第一局的莊家、配牌與摸牌順序，例如
+   * {dealer: 0, hands: ['123m 456m 789m 123p 456p 9s'], draws: '9s'}（莊家第一張就自摸）。
+   * @param {{seed?: string, rounds?: number, scenario?: import('../core/wall.js').WallScript}} [options]
+   */
+  newMatch: ({ seed, rounds, scenario } = {}) => {
+    const matchSeed = seed ?? session.config.seed;
+    seedInput.value = matchSeed;
+    if (rounds) roundsSelect.value = String(rounds);
+    return session.newMatch({
+      seed: matchSeed,
+      rules: rounds ? { rounds } : undefined,
+      scenario: scenario ? { startingDealer: scenario.dealer ?? 0, wallOrders: [buildWall({ seed: matchSeed, ...scenario })] } : undefined,
+    });
+  },
+  pause: () => session.pause(),
+  resume: () => session.resume(),
+  step: () => session.step(),
+  /** @param {number} speed */
+  setSpeed: (speed) => session.setSpeed(speed),
+  /** @param {boolean} on */
+  setAutoPlay: (on) => session.setAutoPlay(on),
+  /** 目前畫面的 PNG（Blob） */
+  captureFrame: () => canvasView()?.captureFrame() ?? null,
+  /** NDJSON 事件紀錄 */
+  getLog: () => eventLog.toNdjson(),
+};
+/** @type {any} */ (window).sandbox = api;
+
+syncControls();
+renderStatus();
+void session.start().catch((error) => {
+  console.error(error);
+  renderStatus();
+});
+if (session.mode === 'rendered') session.refresh();
