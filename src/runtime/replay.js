@@ -14,6 +14,7 @@ import { HandEngine } from '../core/engine.js';
 import { Match } from '../core/match.js';
 import { createRules } from '../core/rules.js';
 import { ScriptCursor, cancelTimes, scriptMatchOptions } from '../core/script.js';
+import { wallStacks } from '../core/wall.js';
 import { HumanController, idleHumanUi } from './human.js';
 
 /** @typedef {import('../core/contracts.js').Frame} Frame */
@@ -27,11 +28,28 @@ export const REPLAY_TIMING = Object.freeze({
   turnSeconds: 5,        // 四家出牌倒數
   popSeconds: 0.3,       // 出牌放大圈停留
   calloutSeconds: 1.3,   // 吃碰槓聽的金字
-  winGrab: 0.3,          // 自摸：伸手拿牌
-  winText: 1.6,          // 自摸：「自摸」立體字與推牌
-  winCutIn: 1.4,         // 自摸：橫幅過場（到結算面板出現）
-  settlementSeconds: 4.3,// 結算面板（之後全開看牌）
+  winGrab: 0.3,          // 自摸：按下後的綠光（影片 97.7–98.0）
+  winText: 1.6,          // 自摸：「自摸」大字與拿牌（98.0–99.6）
+  winPush: 0.6,          // 自摸：推倒整排牌（99.6–100.2）
+  winCutIn: 2.55,        // 自摸：橫幅過場（100.2–102.75，101.3 白光一閃後贏家人物出現）
+  settlementSeconds: 2.55,// 結算面板（102.75–105.3，之後全開看牌）
 });
+
+/**
+ * 自摸後的分段：第 age 秒在哪一段、進入這一段多久。
+ * @param {number} age 從胡牌那一刻起算的秒數
+ * @returns {{stage: 'winGrab'|'winText'|'winPush'|'winCutIn'|'settlement'|'reveal', stageAge: number}}
+ */
+export function winPhase(age) {
+  const T = REPLAY_TIMING;
+  const stages = /** @type {const} */ ([['winGrab', T.winGrab], ['winText', T.winText], ['winPush', T.winPush], ['winCutIn', T.winCutIn], ['settlement', T.settlementSeconds]]);
+  let start = 0;
+  for (const [stage, length] of stages) {
+    if (age < start + length) return { stage, stageAge: age - start };
+    start += length;
+  }
+  return { stage: 'reveal', stageAge: age - start };
+}
 
 /**
  * @typedef {Object} Snapshot
@@ -66,6 +84,8 @@ export class ReplayModel {
     this.preDeal = null;
     /** @type {number|null} 自摸／胡牌那一刻 */
     this.winAt = null;
+    /** @type {number[][][]|null} 牌局結束時剩下的牌牆（全開看牌用） */
+    this.revealWall = null;
     this.build();
   }
 
@@ -100,6 +120,11 @@ export class ReplayModel {
       this.snapshots.push({ at, obs: match.observe(this.viewer), events });
     }
     this.match = match;
+    const w = this.snapshots[this.snapshots.length - 1].obs.wall;
+    if (w && w.head != null && w.tail != null && w.breakSeat != null && w.breakStack != null) {
+      const tiles = hand.wall.tiles;
+      this.revealWall = wallStacks(/** @type {Required<typeof w>} */ (w)).map((side) => side.map((st) => st.tiles.map((x) => tiles[x.wallIndex])));
+    }
   }
 
   /** 第 t 秒時最後一個已發生的快照序號；配牌前回傳 -1 @param {number} t */
@@ -125,7 +150,8 @@ export class ReplayModel {
     if (i < 0) return { observation: /** @type {Observation} */ (this.preDeal), ui: this.baseUi(t, { stage: 'intro' }) };
     const snap = this.snapshots[i];
     const obs = snap.obs;
-    const ui = this.baseUi(t, { stage: this.winAt !== null && t >= this.winAt ? this.winStage(t) : 'play' });
+    const phase = this.winAt !== null && t >= this.winAt ? winPhase(t - this.winAt) : null;
+    const ui = this.baseUi(t, { stage: phase ? phase.stage : 'play' });
 
     // 回合起點：這一批動作讓某家進入出牌回合
     const turnStart = this.turnStartOf(i);
@@ -166,22 +192,12 @@ export class ReplayModel {
     }
 
     // 自摸之後
-    if (this.winAt !== null && t >= this.winAt && obs.result) {
-      ui.winSequence = { age: t - this.winAt, stage: ui.stage };
-      if (ui.stage === 'settlement') ui.settlement = { result: obs.result, countdown: null };
+    if (phase && obs.result) {
+      ui.winSequence = { age: t - /** @type {number} */ (this.winAt), stage: phase.stage, stageAge: phase.stageAge };
+      if (phase.stage === 'settlement') ui.settlement = { result: obs.result, countdown: null };
+      if (phase.stage === 'reveal') ui.revealWall = this.revealWall;
     }
     return { observation: obs, ui };
-  }
-
-  /** 自摸後的分段 @private @param {number} t */
-  winStage(t) {
-    const age = t - /** @type {number} */ (this.winAt);
-    const T = REPLAY_TIMING;
-    if (age < T.winGrab) return 'winGrab';
-    if (age < T.winGrab + T.winText) return 'winText';
-    if (age < T.winGrab + T.winText + T.winCutIn) return 'winCutIn';
-    if (age < T.winGrab + T.winText + T.winCutIn + T.settlementSeconds) return 'settlement';
-    return 'reveal';
   }
 
   /** @private @param {number} t @param {number} start */
@@ -255,7 +271,7 @@ export class ReplayModel {
       callout: null,
       winSequence: null,
       readyStyle: 'ready',
-      replay: { id: this.script.id, players: this.script.players, seatDraw: this.script.seatDraw ?? null },
+      replay: { id: this.script.id, players: this.script.players, seatDraw: this.script.seatDraw ?? null, reward: Number(this.script.reward ?? 0) },
       ...extra,
     };
   }

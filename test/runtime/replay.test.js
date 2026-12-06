@@ -72,15 +72,31 @@ test('別家吃碰槓聽喊聲；下家吃完打 5 筒聽牌', () => {
   assert.equal(at(73.0).observation.seats[1].ready.declared, false);
 });
 
-test('自摸後依序：拿牌、自摸字、過場、結算面板、全開看牌', () => {
+test('自摸後依序（時間照影片）：綠光、自摸大字、推倒、過場、結算面板、全開看牌', () => {
   assert.equal(at(97.8).ui.stage, 'winGrab');
-  assert.equal(at(99.0).ui.stage, 'winText');
-  assert.equal(at(100.5).ui.stage, 'winCutIn');
-  const s = at(103.0);
+  assert.equal(at(98.3).ui.stage, 'winText');
+  assert.equal(at(99.4).ui.stage, 'winText');
+  assert.equal(at(99.9).ui.stage, 'winPush');
+  assert.equal(at(100.4).ui.stage, 'winCutIn');
+  assert.equal(at(102.6).ui.stage, 'winCutIn', '白光後贏家人物還在橫幅上');
+  const s = at(102.8);
   assert.equal(s.ui.stage, 'settlement');
   assert.deepEqual(s.ui.settlement.result.netDeltas, [2975, -1300, -1100, -1100]);
-  assert.equal(at(107.0).ui.stage, 'reveal');
-  assert.equal(at(107.0).observation.phase, 'end');
+  assert.equal(at(105.2).ui.stage, 'settlement');
+  assert.ok(Math.abs(at(98.8).ui.winSequence.stageAge - 0.8) < 1e-9, '每一段從 0 起算');
+  const r = at(105.4);
+  assert.equal(r.ui.stage, 'reveal');
+  assert.equal(r.observation.phase, 'end');
+  assert.equal(r.ui.replay.reward, 3);
+});
+
+test('全開看牌的牌牆：照影片逐張抄錄的剩餘 50 張（下方 1 張、左方 18 墩、上方 7 墩，右方摸完）', () => {
+  const wall = at(108.5).ui.revealWall;
+  assert.deepEqual(wall.map((/** @type {number[][]} */ side) => side.reduce((n, st) => n + st.length, 0)), [1, 0, 13, 36]);
+  // 牌頭順序：下方剩的那墩 → 左方由下往上 → 上方由左往右，每墩上層先
+  const seq = [0, 3, 2].flatMap((seat) => wall[seat].flat()).map(label);
+  assert.deepEqual(seq, VIDEO_HAND1.draws.split(' ').slice(23));
+  assert.equal(at(103.0).ui.revealWall, undefined, '結算時還沒有');
 });
 
 test('整段時間軸每 0.1 秒都畫得出畫面，剩餘張數跟影片讀數一樣', async () => {

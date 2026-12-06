@@ -13,6 +13,7 @@ import { LABELS, NAMES, WIND_NAMES, kindOf } from '../core/tiles.js';
 import { wallStacks } from '../core/wall.js';
 import * as L from './layout.js';
 import { SEAT_LOOKS, THEME } from './theme.js';
+import { redSettlement, revealOverlay, winHandRow, winOverlay, winRowActive } from './win-scenes.js';
 
 /** @typedef {import('../core/contracts.js').Frame} Frame */
 /** @typedef {import('../core/contracts.js').Observation} Observation */
@@ -72,6 +73,7 @@ export function groundTruth(scene) {
 /** @param {SceneItem} item */
 export function boundsOf(item) {
   if (item.type === 'circle') return [item.cx - item.r, item.cy - item.r, item.r * 2, item.r * 2];
+  if (item.type === 'ellipse') return [item.cx - item.rx, item.cy - item.ry, item.rx * 2, item.ry * 2];
   if (item.type === 'text') {
     // 文字的框用字寬估計：中日韓字一個字寬 = 字級，其他約 0.58 倍
     const size = item.size ?? 16;
@@ -164,9 +166,15 @@ class SceneBuilder {
     this.actionBar();
     this.callout();
     this.variants();
-    this.bottomMelds();
-    this.bottomHand();
+    if (winRowActive(this.ui)) {
+      // 自摸之後：你的手牌換成整排（副露、手牌、胡的那張）
+      winHandRow(this);
+    } else {
+      this.bottomMelds();
+      this.bottomHand();
+    }
     this.waitPreview();
+    winOverlay(this);
     this.chatBubbles();
     this.chat();
     this.toast();
@@ -177,7 +185,13 @@ class SceneBuilder {
   }
 
   panels() {
-    if (this.ui.settlement) this.settlementPanel(this.ui.settlement.result, this.ui.settlement.countdown);
+    if (this.ui.winSequence?.stage === 'reveal') revealOverlay(this);
+    if (this.ui.settlement) {
+      const { result, countdown } = this.ui.settlement;
+      // 胡牌：紅底結算面板（參考影片）；流局維持原本的面板
+      if (result.type === 'win') redSettlement(this, result, countdown);
+      else this.settlementPanel(result, countdown);
+    }
     if (this.ui.showScoreboard) this.scoreboardPanel();
     if (this.ui.showSettings) this.settingsPanel();
   }
@@ -289,14 +303,18 @@ class SceneBuilder {
       this.push({ type: 'icon', name: this.ui.paused ? 'play' : 'pause', cx: p.x + p.w / 2, cy: p.y + p.h / 2, size: 16, color: '#ffffff' });
       this.push({ type: 'rect', x: p.x, y: p.y, w: p.w, h: p.h, fill: 'rgba(0,0,0,0)', gt: { type: 'button', label: this.ui.paused ? '繼續' : '暫停', area: 'topBar', seat: null, index: 0, enabled: true } });
     }
+    // 參考影片：按下自摸後，代打、戰況、設定、笑臉都收起來，只剩訊號、場次與剩餘牌數
+    const winning = Boolean(this.ui.winSequence);
     // 代打、戰況：紅底白字（代打開著時改成金色）
     const a = T.autoPlay;
     const on = this.ui.autoPlay;
-    this.push({ ...red(a, on), gt: { type: 'button', label: '代打', area: 'topBar', seat: null, index: 1, enabled: true } });
-    this.text(a.x + a.w / 2, a.y + a.h / 2 + 1, '代打', { size: 24, weight: 900, align: 'center', color: on ? '#3a1d00' : '#ffffff' });
-    const s = T.scoreboard;
-    this.push({ ...red(s, this.ui.showScoreboard), gt: { type: 'button', label: '戰況', area: 'topBar', seat: null, index: 2, enabled: true } });
-    this.text(s.x + s.w / 2, s.y + s.h / 2 + 1, '戰況', { size: 24, weight: 900, align: 'center', color: this.ui.showScoreboard ? '#3a1d00' : '#ffffff' });
+    if (!winning) {
+      this.push({ ...red(a, on), gt: { type: 'button', label: '代打', area: 'topBar', seat: null, index: 1, enabled: true } });
+      this.text(a.x + a.w / 2, a.y + a.h / 2 + 1, '代打', { size: 24, weight: 900, align: 'center', color: on ? '#3a1d00' : '#ffffff' });
+      const s = T.scoreboard;
+      this.push({ ...red(s, this.ui.showScoreboard), gt: { type: 'button', label: '戰況', area: 'topBar', seat: null, index: 2, enabled: true } });
+      this.text(s.x + s.w / 2, s.y + s.h / 2 + 1, '戰況', { size: 24, weight: 900, align: 'center', color: this.ui.showScoreboard ? '#3a1d00' : '#ffffff' });
+    }
     // 場次
     const id = replay ? String(/** @type {{id:string}} */ (this.ui.replay).id) : String(this.obs.match.seed ?? '');
     this.text(L.WIDTH / 2, T.titleY, `場次 ${id.length > 20 ? `${id.slice(0, 20)}…` : id}`, {
@@ -314,6 +332,7 @@ class SceneBuilder {
       align: 'center', baseline: 'middle', weight: 'bold', family: 'ui',
     });
     this.push({ type: 'rect', x: c.x, y: c.y, w: c.w, h: c.h, fill: 'rgba(0,0,0,0)', gt: { type: 'counter', label: String(this.obs.wall.drawable), area: 'topBar', seat: null, index: 0 } });
+    if (winning) return;
     // 設定（白色齒輪）；右上：重播是笑臉，一般牌局是有畫面／無畫面切換
     const g = T.settings;
     this.push({ type: 'circle', cx: g.cx, cy: g.cy, r: g.r, fill: 'rgba(0,0,0,0)', gt: { type: 'button', label: '設定', area: 'topBar', seat: null, index: 3, enabled: true } });
@@ -962,7 +981,8 @@ class SceneBuilder {
 
   /** 聽牌之後人物旁的青綠色「聽」圓章（重播才有） */
   readyBadges() {
-    if (!this.ui.replay) return;
+    // 自摸後手牌換成整排時，聽牌標記跟著收起（影片 98.6 秒）
+    if (!this.ui.replay || winRowActive(this.ui)) return;
     for (const position of [L.POSITION.RIGHT, L.POSITION.TOP, L.POSITION.LEFT]) {
       const seat = this.seatAt(position);
       const spot = L.READY_BADGE.spots[position];

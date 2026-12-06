@@ -223,9 +223,10 @@ export const CHAT_PHRASES = Object.freeze(['快一點啦！', '這把我要胡�
  * @property {{seat:number, seconds:number}|null} [turnTimer]  四家的出牌倒數（從摸牌起 5 秒）
  * @property {{seat:number, tile:number, age:number}|null} [discardPop]  剛打出的牌放大在出牌那家旁邊
  * @property {{seat:number, kind:string, age:number}|null} [callout]  吃碰槓聽的喊聲大字
- * @property {{age:number, stage:string}|null} [winSequence]  自摸／胡牌之後的動畫
+ * @property {{age:number, stage:string, stageAge:number}|null} [winSequence]  自摸／胡牌之後的動畫（age 從胡牌起算，stageAge 從這一段開始起算）
+ * @property {number[][][]|null} [revealWall]  全開看牌時剩下的牌牆：依座位、每家 18 墩的牌 id（上層在前）
  * @property {'ready'|'lateReady'} [readyStyle]  聽的提示列：ready = 整列附說明，lateReady = 補聽／補槓
- * @property {{id:string, players:Array<Record<string, unknown>>, seatDraw:Record<string, unknown>|null}} [replay]  劇本的玩家資料
+ * @property {{id:string, players:Array<Record<string, unknown>>, seatDraw:Record<string, unknown>|null, reward?:number}} [replay]  劇本的玩家資料（reward：結算面板的牌局獎勵張數）
  */
 
 /**

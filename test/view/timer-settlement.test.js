@@ -82,18 +82,26 @@ test('莊家放槍：那一筆含莊家台；閒家互相放槍：不提莊家',
   assert.equal(nonDealer.payLine, '丁支付 500＋2台×200＝900');
 });
 
-test('結算面板：顯示合計與付款說明，明細區塊落在牌與分數框之間', () => {
+test('胡牌的結算面板照參考影片：紅底面板、你的大卡、上家對家下家、贏家資訊與台數（含莊家台）', () => {
   const scene = buildScene(buildFixture('settlement'));
-  const texts = scene.items.filter((i) => i.type === 'text');
-  const total = texts.find((t) => t.text === '合計 3 台');
-  assert.ok(total, '應顯示合計 3 台');
-  assert.ok(texts.some((t) => String(t.text).startsWith('莊家付 1,300')), '閒家自摸時應寫出莊家多付');
-  const P = L.PANELS.settlement;
-  const deltasTop = P.y + P.h - 142;
-  assert.ok(total.y + 14 < deltasTop, '合計不能壓到分數框');
-  // 明細：自摸、紅中、花牌各 1 台（標題「自摸」另計）
-  assert.equal(texts.filter((t) => t.text === '紅中' || t.text === '花牌').length, 2);
-  assert.equal(texts.filter((t) => t.text === '1 台').length, 3);
+  const truth = groundTruth(scene);
+  const panel = truth.find((g) => g.type === 'panel' && g.area === 'settlement');
+  assert.deepEqual(panel?.bounds, [15, 100, 1120, 578]);
+  assert.deepEqual(truth.filter((g) => g.type === 'cardHeader').map((g) => g.label), ['上家', '對家', '下家']);
+  assert.deepEqual(truth.filter((g) => g.type === 'card').map((g) => g.bounds), [[82, 113, 223, 295], [388, 157, 185, 248], [646, 157, 185, 248], [905, 157, 185, 248]]);
+  // 閒家自摸：計分項目照影片的順序，加上莊家 1 台；總台數是明細加總
+  assert.deepEqual(truth.filter((g) => g.type === 'taiItem').map((g) => g.label), ['自摸 1', '花牌 1', '莊家 1', '紅中 1']);
+  assert.equal(truth.find((g) => g.type === 'taiTotal')?.label, '4');
+  // 面板上的字都在面板裡
+  for (const g of truth.filter((x) => ['coins', 'delta', 'taiItem', 'taiTotal', 'cardHeader'].includes(x.type))) {
+    const [x, y, w, h] = g.bounds;
+    assert.ok(x >= 15 && y >= 100 && x + w <= 1135 && y + h <= 678, `${g.type} ${g.label} 超出面板`);
+  }
+  // 一般牌局：點面板進下一局，右下角是「下一局」
+  assert.ok(scene.hits.some((h) => h.target.kind === 'settlementNext'));
+  assert.ok(truth.some((g) => g.type === 'button' && g.label === '下一局'));
+  // 流局維持原本的面板
+  assert.equal(groundTruth(buildScene(buildFixture('settlementDraw'))).some((g) => g.type === 'panel' && g.area === 'settlement'), false);
 });
 
 test('可以吃碰時，可取的那張牌放大在出牌那家旁邊（對家打出就在上方中央）；其他時候不顯示', () => {

@@ -92,6 +92,11 @@ export function paintItem(ctx, item, tiles, ps = 1) {
       ctx.arc(item.cx, item.cy, Math.max(0, item.r), 0, Math.PI * 2);
       fillAndStroke(ctx, item, ps);
       break;
+    case 'ellipse':
+      ctx.beginPath();
+      ctx.ellipse(item.cx, item.cy, Math.max(0, item.rx), Math.max(0, item.ry), 0, 0, Math.PI * 2);
+      fillAndStroke(ctx, item, ps);
+      break;
     case 'arc':
       ctx.beginPath();
       ctx.arc(item.cx, item.cy, Math.max(0, item.r), item.start, item.end);
@@ -104,6 +109,7 @@ export function paintItem(ctx, item, tiles, ps = 1) {
       ctx.beginPath();
       ctx.moveTo(item.x1, item.y1);
       ctx.lineTo(item.x2, item.y2);
+      ctx.lineCap = item.lineCap ?? 'butt';
       ctx.lineWidth = item.lineWidth ?? 1;
       ctx.strokeStyle = styleOf(ctx, item.stroke);
       ctx.stroke();
