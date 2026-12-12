@@ -485,6 +485,10 @@ const DEFAULT_TACTICS = Object.freeze({
   simReady: true,
   /** 模擬時大家也吃碰 */
   simClaims: false,
+  /** 模擬時大家怎麼打：quick（快速打法）或 heuristic（跟這個電腦一樣，比較準但慢） */
+  simPolicy: /** @type {'quick'|'heuristic'} */ ('quick'),
+  /** 別的打法平均每次要比原本的選擇多贏這麼多才換 */
+  simMargin: 0,
 });
 
 class HeuristicBot {
@@ -502,6 +506,8 @@ class HeuristicBot {
     this.rng = new Rng(seed);
     this.readyThreshold = readyThreshold;
     this.tactics = { ...DEFAULT_TACTICS, ...tactics };
+    /** 模擬時四家用的電腦（simPolicy = heuristic 時才建立） @type {HeuristicBot[]|null} */
+    this.rollouts = null;
     /** 看不到別家暗手時記牌河（找現物）用 */
     this.memory = new DiscardMemory();
   }
@@ -595,17 +601,29 @@ class HeuristicBot {
    * 每個候選用同一組洗牌各打 simulate 次到結束，回傳平均輸贏最好的（同分取前面的，也就是原本的選擇）。
    * @private @param {NonNullable<DecisionContext['fork']>} fork @param {number} seat @param {Action[]} candidates @returns {Action}
    */
+  /**
+   * 模擬時四家用的打法：simPolicy = 'heuristic' 時用跟自己一樣的電腦（但不再模擬），否則 null（快速打法）。
+   * @private
+   */
+  rolloutAgents() {
+    if (this.tactics.simPolicy !== 'heuristic') return null;
+    this.rollouts ??= [0, 1, 2, 3].map((s) => new HeuristicBot({ seed: `rollout-${s}`, readyThreshold: this.readyThreshold, tactics: { ...this.tactics, simulate: 0 } }));
+    return this.rollouts;
+  }
+
   simulate(fork, seat, candidates) {
     const seeds = Array.from({ length: this.tactics.simulate }, () => this.rng.int(2 ** 30));
     let best = candidates[0];
     let bestTotal = -Infinity;
-    for (const action of candidates) {
+    // 原本的選擇（第一個）先加上 simMargin × 次數：別的打法要明顯比較好才換，免得被模擬的運氣帶著走
+    for (const [i, action] of candidates.entries()) {
       let total = 0;
       for (const seed of seeds) {
         const hand = fork(new Rng(seed));
         hand.submit(seat, action);
-        total += playOut(hand, { claims: this.tactics.simClaims })[seat];
+        total += playOut(hand, { claims: this.tactics.simClaims, agents: this.rolloutAgents() })[seat];
       }
+      if (i === 0) total += this.tactics.simMargin * seeds.length;
       if (total > bestTotal) {
         bestTotal = total;
         best = action;
@@ -826,6 +844,7 @@ define("src/ai/rollout.js", function (exports, __require) {
 Object.defineProperties(exports, {
   "forkHand": { enumerable: true, get: () => forkHand },
   "quickAction": { enumerable: true, get: () => quickAction },
+  "peekObservation": { enumerable: true, get: () => peekObservation },
   "playOut": { enumerable: true, get: () => playOut },
 });
 // @ts-check
@@ -848,8 +867,7 @@ const { countsOfIds, kindOf } = __require("src/core/tiles.js");
 function forkHand(engine, rng) {
   const copy = /** @type {HandEngine} */ (Object.create(HandEngine.prototype));
   Object.assign(copy, structuredClone({ ...engine, events: [] }));
-  // 模擬不宣告聽牌（省掉每張候選的聽牌檢查），也不留事件
-  copy.rules = { ...copy.rules, allowReady: false };
+  // 模擬不留事件
   copy.emit = () => {};
   const { tiles, head, tail } = copy.wall;
   const rest = rng.shuffle(tiles.slice(head, tail));
@@ -954,15 +972,33 @@ function quickClaim(e, req) {
 }
 
 /**
- * 從現在的局面用快速打法打到結束，回傳每家的輸贏。
- * @param {HandEngine} e @param {{claims?: boolean, limit?: number}} [options]
+ * 看四家手牌的觀察：四家暗手都翻開。
+ * @param {HandEngine} e @param {number} seat @param {import('../core/contracts.js').Observation} [open] 已經算好的 observe(-1)
+ */
+function peekObservation(e, seat, open = e.observe(-1)) {
+  const obs = e.observe(seat);
+  obs.seats.forEach((s, i) => {
+    s.hand = open.seats[i].hand;
+    s.drawn = open.seats[i].drawn;
+    s.melds = open.seats[i].melds;
+  });
+  return { ...obs, match: /** @type {any} */ ({ roundWind: e.roundWind }) };
+}
+
+/**
+ * 從現在的局面打到結束，回傳每家的輸贏。給 agents 時四家照那些電腦（看四家手牌）打；
+ * 不給時用快速打法（不宣告聽牌，claims 時也吃碰）。
+ * @param {HandEngine} e
+ * @param {{claims?: boolean, limit?: number, agents?: Array<{decide: (obs: any, req: DecisionRequest) => Action}>|null}} [options]
  * @returns {number[]}
  */
-function playOut(e, { claims = false, limit = 2000 } = {}) {
+function playOut(e, { claims = false, limit = 2000, agents = null } = {}) {
+  if (!agents) e.rules = { ...e.rules, allowReady: false };
   for (let step = 0; e.phase !== 'end'; step++) {
     if (step > limit) throw new Error('模擬步數過多');
     const requests = e.pending();
-    const actions = requests.map((req) => quickAction(e, req, claims));
+    const open = agents && requests.some((req) => req.kind !== 'draw') ? e.observe(-1) : undefined;
+    const actions = requests.map((req) => (agents && req.kind !== 'draw' ? agents[req.seat].decide(peekObservation(e, req.seat, open), req) : quickAction(e, req, claims)));
     requests.forEach((req, i) => e.submit(req.seat, actions[i]));
   }
   return /** @type {NonNullable<HandEngine['result']>} */ (e.result).deltas;

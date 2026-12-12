@@ -18,8 +18,7 @@ import { countsOfIds, kindOf } from '../core/tiles.js';
 export function forkHand(engine, rng) {
   const copy = /** @type {HandEngine} */ (Object.create(HandEngine.prototype));
   Object.assign(copy, structuredClone({ ...engine, events: [] }));
-  // 模擬不宣告聽牌（省掉每張候選的聽牌檢查），也不留事件
-  copy.rules = { ...copy.rules, allowReady: false };
+  // 模擬不留事件
   copy.emit = () => {};
   const { tiles, head, tail } = copy.wall;
   const rest = rng.shuffle(tiles.slice(head, tail));
@@ -124,15 +123,33 @@ function quickClaim(e, req) {
 }
 
 /**
- * 從現在的局面用快速打法打到結束，回傳每家的輸贏。
- * @param {HandEngine} e @param {{claims?: boolean, limit?: number}} [options]
+ * 看四家手牌的觀察：四家暗手都翻開。
+ * @param {HandEngine} e @param {number} seat @param {import('../core/contracts.js').Observation} [open] 已經算好的 observe(-1)
+ */
+export function peekObservation(e, seat, open = e.observe(-1)) {
+  const obs = e.observe(seat);
+  obs.seats.forEach((s, i) => {
+    s.hand = open.seats[i].hand;
+    s.drawn = open.seats[i].drawn;
+    s.melds = open.seats[i].melds;
+  });
+  return { ...obs, match: /** @type {any} */ ({ roundWind: e.roundWind }) };
+}
+
+/**
+ * 從現在的局面打到結束，回傳每家的輸贏。給 agents 時四家照那些電腦（看四家手牌）打；
+ * 不給時用快速打法（不宣告聽牌，claims 時也吃碰）。
+ * @param {HandEngine} e
+ * @param {{claims?: boolean, limit?: number, agents?: Array<{decide: (obs: any, req: DecisionRequest) => Action}>|null}} [options]
  * @returns {number[]}
  */
-export function playOut(e, { claims = false, limit = 2000 } = {}) {
+export function playOut(e, { claims = false, limit = 2000, agents = null } = {}) {
+  if (!agents) e.rules = { ...e.rules, allowReady: false };
   for (let step = 0; e.phase !== 'end'; step++) {
     if (step > limit) throw new Error('模擬步數過多');
     const requests = e.pending();
-    const actions = requests.map((req) => quickAction(e, req, claims));
+    const open = agents && requests.some((req) => req.kind !== 'draw') ? e.observe(-1) : undefined;
+    const actions = requests.map((req) => (agents && req.kind !== 'draw' ? agents[req.seat].decide(peekObservation(e, req.seat, open), req) : quickAction(e, req, claims)));
     requests.forEach((req, i) => e.submit(req.seat, actions[i]));
   }
   return /** @type {NonNullable<HandEngine['result']>} */ (e.result).deltas;

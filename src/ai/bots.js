@@ -282,6 +282,10 @@ export const DEFAULT_TACTICS = Object.freeze({
   simReady: true,
   /** 模擬時大家也吃碰 */
   simClaims: false,
+  /** 模擬時大家怎麼打：quick（快速打法）或 heuristic（跟這個電腦一樣，比較準但慢） */
+  simPolicy: /** @type {'quick'|'heuristic'} */ ('quick'),
+  /** 別的打法平均每次要比原本的選擇多贏這麼多才換 */
+  simMargin: 0,
 });
 
 export class HeuristicBot {
@@ -299,6 +303,8 @@ export class HeuristicBot {
     this.rng = new Rng(seed);
     this.readyThreshold = readyThreshold;
     this.tactics = { ...DEFAULT_TACTICS, ...tactics };
+    /** 模擬時四家用的電腦（simPolicy = heuristic 時才建立） @type {HeuristicBot[]|null} */
+    this.rollouts = null;
     /** 看不到別家暗手時記牌河（找現物）用 */
     this.memory = new DiscardMemory();
   }
@@ -392,17 +398,29 @@ export class HeuristicBot {
    * 每個候選用同一組洗牌各打 simulate 次到結束，回傳平均輸贏最好的（同分取前面的，也就是原本的選擇）。
    * @private @param {NonNullable<DecisionContext['fork']>} fork @param {number} seat @param {Action[]} candidates @returns {Action}
    */
+  /**
+   * 模擬時四家用的打法：simPolicy = 'heuristic' 時用跟自己一樣的電腦（但不再模擬），否則 null（快速打法）。
+   * @private
+   */
+  rolloutAgents() {
+    if (this.tactics.simPolicy !== 'heuristic') return null;
+    this.rollouts ??= [0, 1, 2, 3].map((s) => new HeuristicBot({ seed: `rollout-${s}`, readyThreshold: this.readyThreshold, tactics: { ...this.tactics, simulate: 0 } }));
+    return this.rollouts;
+  }
+
   simulate(fork, seat, candidates) {
     const seeds = Array.from({ length: this.tactics.simulate }, () => this.rng.int(2 ** 30));
     let best = candidates[0];
     let bestTotal = -Infinity;
-    for (const action of candidates) {
+    // 原本的選擇（第一個）先加上 simMargin × 次數：別的打法要明顯比較好才換，免得被模擬的運氣帶著走
+    for (const [i, action] of candidates.entries()) {
       let total = 0;
       for (const seed of seeds) {
         const hand = fork(new Rng(seed));
         hand.submit(seat, action);
-        total += playOut(hand, { claims: this.tactics.simClaims })[seat];
+        total += playOut(hand, { claims: this.tactics.simClaims, agents: this.rolloutAgents() })[seat];
       }
+      if (i === 0) total += this.tactics.simMargin * seeds.length;
       if (total > bestTotal) {
         bestTotal = total;
         best = action;
