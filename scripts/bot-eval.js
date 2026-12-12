@@ -119,8 +119,8 @@ function watch(bot, log) {
   return {
     name: bot.name,
     /** @param {any} obs @param {any} req */
-    decide(obs, req) {
-      const action = bot.decide(obs, req);
+    decide(obs, req, context) {
+      const action = bot.decide(obs, req, context);
       if (req.kind === 'turn' && action.type === 'discard') {
         const me = obs.seats[req.seat];
         const ids = [...me.hand, ...(me.drawn === null ? [] : [me.drawn])];
@@ -220,6 +220,8 @@ async function main() {
       peek: { type: 'boolean', default: false },
     },
   });
+  // 環境變數 BOT_TACTICS（JSON）覆寫 new 那一版的打法細節（HeuristicBot 的 tactics），方便比較參數
+  const tactics = process.env.BOT_TACTICS ? JSON.parse(process.env.BOT_TACTICS) : {};
   const versions = { new: HeuristicBot, old: HeuristicBot };
   if (values.old) versions.old = (await import(pathToFileURL(resolve(String(values.old))).href)).HeuristicBot;
   const mix = String(values.mix).split(',').map((s) => s.trim());
@@ -228,7 +230,7 @@ async function main() {
   for (const shift of shifts) {
     const versionsOf = [0, 1, 2, 3].map((s) => mix[(s + shift) % 4]);
     const labels = values['by-seat'] ? versionsOf.map((v, s) => `${v}@${s}`) : versionsOf;
-    const makers = versionsOf.map((label) => (/** @type {number} */ seat) => new versions[/** @type {'new'|'old'} */ (label)]({ name: `${label}${seat}`, seed: `bot-${seat}` }));
+    const makers = versionsOf.map((label) => (/** @type {number} */ seat) => new versions[/** @type {'new'|'old'} */ (label)]({ name: `${label}${seat}`, seed: `bot-${seat}`, ...(label === 'new' ? { tactics } : {}) }));
     logs.push(await runEval({ matches: Number(values.matches), hands: Number(values.hands), seed: String(values.seed), rounds: Number(values.rounds), makers, labels, peek: values.peek }));
   }
   process.stdout.write(`${report(aggregate(logs))}\n`);

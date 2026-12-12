@@ -8,16 +8,22 @@
  */
 import { effectiveTiles, shanten, waitingKinds } from '../core/analysis.js';
 import { Rng } from '../core/rng.js';
+import { playOut } from './rollout.js';
 import { countsOfIds, isDragonKind, isHonorKind, isTerminalKind, kindOf } from '../core/tiles.js';
 
 /** @typedef {import('../core/contracts.js').Action} Action */
 /** @typedef {import('../core/contracts.js').Observation} Observation */
 /** @typedef {import('../core/contracts.js').DecisionRequest} DecisionRequest */
+/**
+ * 看四家手牌時 runtime 額外給的東西。
+ * @typedef {Object} DecisionContext
+ * @property {(rng: Rng) => import('../core/engine.js').HandEngine} [fork]  複製這一局、牌牆裡還沒摸的牌用 rng 重洗（模擬用）
+ */
 
 /**
  * @typedef {Object} Agent
  * @property {string} name
- * @property {(obs: Observation, req: DecisionRequest) => Action|Promise<Action>} decide
+ * @property {(obs: Observation, req: DecisionRequest, context?: DecisionContext) => Action|Promise<Action>} decide
  * @property {() => void} [cancel]  放棄等待中的決定（例如切換成代打時）
  */
 
@@ -266,6 +272,16 @@ export const DEFAULT_TACTICS = Object.freeze({
   peekReadyShanten: 0,
   /** 看得到四家手牌時，同向聽數下避開讓別家碰、槓或下家吃了就聽牌的牌 */
   denyClaims: true,
+  /** 看得到四家手牌、runtime 給了 fork 時，每個候選模擬幾次（0 = 不模擬） */
+  simulate: 0,
+  /** 離聽牌幾張以內才模擬 */
+  simShanten: 1,
+  /** 模擬前幾個向聽數一樣好的打法 */
+  simTop: 3,
+  /** 模擬時把「宣告聽牌」也當成候選 */
+  simReady: true,
+  /** 模擬時大家也吃碰 */
+  simClaims: false,
 });
 
 export class HeuristicBot {
@@ -287,17 +303,17 @@ export class HeuristicBot {
     this.memory = new DiscardMemory();
   }
 
-  /** @param {Observation} obs @param {DecisionRequest} req @returns {Action} */
-  decide(obs, req) {
+  /** @param {Observation} obs @param {DecisionRequest} req @param {DecisionContext} [context] @returns {Action} */
+  decide(obs, req, context) {
     const win = req.options.find((o) => o.type === 'tsumo' || o.type === 'ron');
     if (win) return win;
-    if (req.kind === 'turn') return this.decideTurn(obs, req);
+    if (req.kind === 'turn') return this.decideTurn(obs, req, context);
     if (req.kind === 'claim') return this.decideClaim(obs, req);
     return { type: 'pass' };
   }
 
-  /** @private @param {Observation} obs @param {DecisionRequest} req @returns {Action} */
-  decideTurn(obs, req) {
+  /** @private @param {Observation} obs @param {DecisionRequest} req @param {DecisionContext} [context] @returns {Action} */
+  decideTurn(obs, req, context) {
     const seat = req.seat;
     const me = obs.seats[seat];
     const need = 5 - me.melds.length;
@@ -355,7 +371,43 @@ export class HeuristicBot {
     const ranked = [...byKind.values()].sort((a, b) => compareScores(a.score, b.score));
     const best = ranked[0].option;
     const readyOption = discards.find((o) => o.ready && o.tile === best.tile);
-    if (readyOption && this.shouldDeclare(obs, seat, counts, kindOf(best.tile), need, opponents)) return readyOption;
+    const heuristic = readyOption && this.shouldDeclare(obs, seat, counts, kindOf(best.tile), need, opponents) ? readyOption : best;
+    if (context?.fork && opponents && standard && this.tactics.simulate > 0 && current <= this.tactics.simShanten) {
+      // 模擬：向聽數一樣好的前幾個打法（要不要宣告聽牌也分開算），各用同一組洗牌打到底，挑平均輸贏最好的
+      const top = ranked.filter((r) => r.score[0] === ranked[0].score[0] && r.score[1] === ranked[0].score[1]).slice(0, this.tactics.simTop);
+      /** @type {Action[]} */
+      const candidates = [heuristic];
+      for (const r of top) {
+        const ready = this.tactics.simReady ? discards.find((d) => d.ready && d.tile === r.option.tile) : null;
+        for (const o of [r.option, ready]) {
+          if (o && !candidates.some((c) => c.type === 'discard' && c.tile === o.tile && !!c.ready === !!o.ready)) candidates.push(o);
+        }
+      }
+      if (candidates.length > 1) return this.simulate(context.fork, seat, candidates);
+    }
+    return heuristic;
+  }
+
+  /**
+   * 每個候選用同一組洗牌各打 simulate 次到結束，回傳平均輸贏最好的（同分取前面的，也就是原本的選擇）。
+   * @private @param {NonNullable<DecisionContext['fork']>} fork @param {number} seat @param {Action[]} candidates @returns {Action}
+   */
+  simulate(fork, seat, candidates) {
+    const seeds = Array.from({ length: this.tactics.simulate }, () => this.rng.int(2 ** 30));
+    let best = candidates[0];
+    let bestTotal = -Infinity;
+    for (const action of candidates) {
+      let total = 0;
+      for (const seed of seeds) {
+        const hand = fork(new Rng(seed));
+        hand.submit(seat, action);
+        total += playOut(hand, { claims: this.tactics.simClaims })[seat];
+      }
+      if (total > bestTotal) {
+        bestTotal = total;
+        best = action;
+      }
+    }
     return best;
   }
 

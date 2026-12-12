@@ -9,6 +9,7 @@
  * 牌局本身（Match、HandEngine）在切換前後是同一個物件，不會重開。
  */
 import { CHAT_PHRASES, CHAT_STICKERS } from '../core/contracts.js';
+import { forkHand } from '../ai/rollout.js';
 import { idleHumanUi } from './human.js';
 import { LiveEffects } from './live-fx.js';
 import { VIDEO_HAND2 } from '../core/scripts/video-hand2.js';
@@ -1124,7 +1125,10 @@ export class Session {
     const obs = match.observe(req.seat);
     // 看四家手牌：電腦（含代打）也看得到別家的暗手
     if (this.peek) openSeats(match, obs);
-    return agent === this.humanAgent && this.humanAgent ? this.humanAgent.decide(obs, req, hint) : agent.decide(obs, req);
+    if (agent === this.humanAgent && this.humanAgent) return this.humanAgent.decide(obs, req, hint);
+    // 看四家手牌：另外給電腦「複製這一局、牌牆重洗」的功能，讓它可以模擬（看不到牌牆順序）
+    const hand = match.hand;
+    return this.peek && hand ? agent.decide(obs, req, { fork: (rng) => forkHand(hand, rng) }) : agent.decide(obs, req);
   }
 
   // ------------------------------------------------------------ 照劇本自己打
