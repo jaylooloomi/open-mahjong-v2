@@ -45,7 +45,7 @@ const outOf = (sites, accounts) => (accounts ? sites.flatMap((s) => accounts.of(
 export function pageOf(sites, plays = canPlay, accounts) {
   const json = (/** @type {unknown} */ x) => JSON.stringify(x).replace(/</g, '\\u003c');
   const data = sites.map((s) => ({ id: s.id, name: s.names[0], icon: s.icon ?? null, modes: s.modes ?? false, next: s.next ?? false, riichi: s.riichi ?? false, plays: !s.solo && plays(s.id), local: s.url.startsWith('http://127.0.0.1') }));
-  return readFileSync(PAGE, 'utf8').replace('/*SITES*/[]', () => json(data)).replace('/*LANG*/null', () => json(accounts?.lang() ?? null)).replace('/*ACCOUNTS*/null', () => json(accounts ? Object.fromEntries(data.filter((s) => !s.local).map(({ id }) => [id, { list: accounts.of(id).all().map((a) => ({ id: a.id, name: a.name, out: accounts.of(id).isOut(a.id) })), last: accounts.of(id).last() }])) : null));
+  return readFileSync(PAGE, 'utf8').replace('/*SITES*/[]', () => json(data)).replace('/*LANG*/null', () => json(accounts?.lang() ?? null)).replace('/*ACCOUNTS*/null', () => json(accounts ? Object.fromEntries(data.filter((s) => !s.local).map(({ id }) => [id, { list: accounts.of(id).all().map((a) => ({ id: a.id, name: a.name, out: accounts.of(id).isOut(a.id), login: accounts.of(id).needsLogin(a.id) })), last: accounts.of(id).last() }])) : null));
 }
 
 /**
@@ -88,6 +88,8 @@ export async function openMenu({ sites, extra = [], accounts, minute = 60000 }) 
       const { site, id, name, remove } = /** @type {{site?:unknown, id?:unknown, name?:unknown, remove?:unknown}} */ (picked ?? {}), game = sites.find((s) => s.id === site);
       if (!game) { await send(400, { error: '沒有這個遊戲' }); return; }
       const own = accounts.of(game.id), done = remove === true ? own.remove(id) : id === undefined ? own.add(name) : own.rename(id, name);
+      // 新帳號一定還沒登入；進遊戲時認得出有沒有登入的網站才標，不然標了拿不掉
+      if (id === undefined && game.play && !('error' in done)) own.setLogin(done.id, true);
       await send('error' in done ? 400 : 200, done);
       return;
     }

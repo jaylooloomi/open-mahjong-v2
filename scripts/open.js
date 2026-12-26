@@ -10,6 +10,7 @@
  *   node scripts/open.js 日麻沙盒                    本機的練習沙盒：自己玩，這支程式開著當伺服器
  *
  * 登入過的帳號會直接進遊戲。存了好幾個帳號時，這個帳號沒有打得起的桌就記下今天沒錢了、關掉視窗，換下一個接著打；當天不會再自動選到它。都換完了就回到選單。
+ * 還沒登入的帳號不會自動換過去；登入過期了（網站跳出「需登入」）就記下來，自動換的跳過，使用者自己開的改開官網讓他登入。
  * 帳號、密碼只由使用者在瀏覽器裡輸入，這支程式不碰也不記。
  */
 import { spawn } from 'node:child_process';
@@ -19,7 +20,7 @@ import { openWindow, profileOf } from '../platform/windows/browser.js';
 import { Screen } from '../platform/windows/screen.js';
 import { SITES } from '../sites/list.js';
 import { createAccounts, profileFor } from './accounts.js';
-import { closeAll, isMenu, sameProfile, signedIn, windowGone, windowsOf } from './enter.js';
+import { blocked, closeAll, isMenu, sameProfile, signedIn, windowGone, windowsOf } from './enter.js';
 import { BROKE, openArgs, running, sharedDir } from './live-options.js';
 import { openMenu, wantsMenu } from './menu.js';
 
@@ -81,7 +82,7 @@ if (site.solo || !existsSync(here(`../sites/${site.id}/index.js`))) {
   process.exit(0);
 }
 
-const screen = new Screen(), find = () => screen.pickWindow(site.title), page = site.play ?? site.url;
+const screen = new Screen(), find = () => screen.pickWindow(site.title), page = accounts.needsLogin(account) ? site.url : site.play ?? site.url;
 const pid = running(sharedDir(site.id)), local = site.url.startsWith('http://127.0.0.1');
 const nameOf = (/** @type {string} */ id) => accounts.all().find((a) => a.id === id)?.name;
 /** 開著的遊戲視窗，和它是不是別的帳號的（沒經過選單就沒有指定帳號，開著哪個就接哪個） */
@@ -109,15 +110,29 @@ if (pid != null) process.exit(0);
 let halted = false;
 process.on('SIGINT', () => { if (halted) process.exit(1); halted = true; });
 
-/** 等遊戲畫面出現；使用者登入完就替他進遊戲 @param {string|null} at 哪個帳號的瀏覽器 @param {number} patience */
-async function arrive(at, patience) {
+/**
+ * 等遊戲畫面出現；使用者登入完就替他進遊戲。發現沒登入：自動換過去的（first 是 false）回 'login'，不等了；使用者自己開的改開官網，繼續等他登入
+ * @param {string|null} at 哪個帳號的瀏覽器 @param {boolean} first @returns {Promise<'game'|'login'|'late'>}
+ */
+async function arrive(at, first) {
   const eyes = new Screen(), back = signedIn(site.home), known = new Map();
+  let shut = blocked(site.play, site.home);
   try {
-    for (const until = Date.now() + patience; Date.now() < until && !halted; await sleep(EVERY)) {
-      if (await eyes.pickWindow(site.title)) return true;
-      if (site.play && back((await windowsOf(eyes, at, known)).map((w) => w.title))) { console.log('登入好了，進遊戲'); openWindow(site.play, at); }
+    for (const until = Date.now() + (first ? PATIENCE : NEXT); Date.now() < until && !halted; await sleep(EVERY)) {
+      if (await eyes.pickWindow(site.title)) return 'game';
+      if (!site.play) continue;
+      const titles = (await windowsOf(eyes, at, known)).map((w) => w.title);
+      if (back(titles)) { console.log('登入好了，進遊戲'); openWindow(site.play, at); }
+      if (!shut(titles, Date.now())) continue;
+      if (now) accounts.setLogin(now, true);
+      if (!first) return 'login';
+      // 對話框擋著的視窗沒有用了：關掉（平常用的瀏覽器不關），改開官網
+      console.log('這個帳號還沒登入（或登入過期了）：改開官網，請登入；登入後沒有自動進遊戲，就按一次「開始遊戲」');
+      await closeAll(eyes, at, { sleep });
+      openWindow(site.url, at);
+      shut = () => false;
     }
-    return false;
+    return 'late';
   } finally { eyes.close(); }
 }
 /** @param {string} file @param {string[]} more @param {(kill:() => void) => void} [started] @returns {Promise<number>} */
@@ -149,9 +164,11 @@ const rotate = now != null && profileFor(site.id, now) != null && !local && !arg
 const done = new Set();
 for (let first = true; ; first = false) {
   done.add(now);
-  const found = await arrive(now ? profileFor(site.id, now) : open.at, first ? PATIENCE : NEXT);
+  const found = await arrive(now ? profileFor(site.id, now) : open.at, first);
   if (halted) process.exit(0);
-  if (found) {
+  if (found === 'game') {
+    // 進得了遊戲才算用過這個帳號：換過去卻沒登入的，不會變成下次開的那個
+    if (now && !local) { accounts.setLogin(now, false); if (!first) accounts.use(now); }
     // 選單已經沒用了（伺服器關了，重新整理會連不上）：順手關掉。使用者換到別的分頁就不會是這個標題
     if (first && 'reply' in plan) { const eyes = new Screen(); try { for (const w of await windowsOf(eyes, home)) if (isMenu(w.title)) await eyes.closeWindow(w.hwnd).catch(() => {}); } finally { eyes.close(); } }
     console.log(`看到遊戲視窗，開始${now && !local ? `（${nameOf(now)}）` : ''}`);
@@ -160,7 +177,8 @@ for (let first = true; ; first = false) {
     if (code !== BROKE || !now) process.exit(code);
     accounts.runOut(now);
     console.log(`「${nameOf(now)}」今天沒錢了，關掉它的視窗`);
-  } else if (first || !rotate) { console.error(`等不到遊戲畫面，先結束；登入後再執行一次就好`); process.exit(1); } else console.log(`「${now && nameOf(now)}」等了 ${NEXT / 60000} 分鐘沒有進遊戲（可能還沒登入），跳過`);
+  } else if (found === 'login') console.log(`「${now && nameOf(now)}」需要登入，先跳過；要用它就從選單選它、登入一次`);
+  else if (first || !rotate) { console.error(`等不到遊戲畫面，先結束；登入後再執行一次就好`); process.exit(1); } else console.log(`「${now && nameOf(now)}」等了 ${NEXT / 60000} 分鐘沒有進遊戲（可能還沒登入），跳過`);
   // 同時只能開一個帳號的遊戲視窗，不然不知道該看哪一個
   const eyes = new Screen(), shut = now != null && await closeAll(eyes, profileFor(site.id, now), { sleep });
   eyes.close();
@@ -172,7 +190,7 @@ for (let first = true; ; first = false) {
     break;
   }
   now = next;
-  accounts.use(now);
   console.log(`換「${nameOf(now)}」接著打`);
-  openWindow(page, profileFor(site.id, now));
+  // 會自動換過去的都是登入過的：直接進遊戲（page 是第一個帳號的，它可能要先去官網登入）
+  openWindow(site.play ?? site.url, profileFor(site.id, now));
 }

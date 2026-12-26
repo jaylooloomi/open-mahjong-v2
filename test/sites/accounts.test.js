@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { USUAL, createAccounts, dayOf, profileFor } from '../../scripts/accounts.js';
-import { closeAll, isMenu, sameProfile, signedIn, windowGone, windowsOf } from '../../scripts/enter.js';
+import { STUCK, blocked, closeAll, isMenu, sameProfile, signedIn, windowGone, windowsOf } from '../../scripts/enter.js';
 import { SITES } from '../../sites/list.js';
 
 const base = mkdtempSync(path.join(tmpdir(), 'accounts-')), file = path.join(base, 'open-mahjong', 'accounts.json');
@@ -96,6 +96,37 @@ test('登入完才進遊戲：還沒登入時的官網不算，試太多次就�
   assert.deepEqual([[home, google], [home]].map(step), [false, true], '登入另外跳一個視窗');
   assert.deepEqual([[google], [home], [google], [home]].map(step), [false, true, false, false]);
   assert.equal(signedIn(undefined)([google]), false);
+});
+
+test('要先登入的不自動換過去；進得了遊戲就恢復；重開也記得', () => {
+  rmSync(file, { force: true });
+  const open = () => createAccounts({ base, usual: false, today: () => '2026-12-25' }).of('godcome'), a = open();
+  a.add('二'); a.add('三'); a.use('1'); a.setLogin('2', true);
+  assert.deepEqual([open().after('1'), open().needsLogin('2'), open().needsLogin('1')], [['3'], true, false]);
+  a.runOut('1');
+  assert.equal(open().last(), '3', '沒錢了先挑不用登入的');
+  a.runOut('3');
+  assert.deepEqual([open().last(), open().after('1')], ['2', []], '只剩要登入的：使用者自己開時才輪到它');
+  a.setLogin('2', false);
+  assert.deepEqual([open().after('1'), readFileSync(file, 'utf8').includes('login')], [['2'], false]);
+  a.setLogin(USUAL, true);
+});
+
+test('標題一直停在遊戲網址就是沒登入；載入慢、正在登入、進了遊戲都不算', () => {
+  const { play, home } = SITES[0], url = 'gamesofa.com/mj/html5_pc/?openGame=5 - Google Chrome', at = blocked(play, home);
+  assert.deepEqual([at([url], 0), at([url], STUCK - 1), at([url], STUCK)], [false, false, true]);
+  assert.equal(at(['神來也麻將 - Google Chrome'], STUCK + 1), false);
+  assert.equal(at([url], STUCK + 2), false, '離開過就重新算');
+  const busy = blocked(play, home);
+  for (const other of [`${home} - Google Chrome`, '登入 - Google 帳戶 - Google Chrome']) { busy([url, other], 0); assert.equal(busy([url, other], STUCK * 2), false, other); }
+  assert.equal(blocked(undefined, undefined)([url], STUCK), false);
+});
+
+test('換過去的帳號進了遊戲才記成上次用的', () => {
+  const code = readFileSync(new URL('../../scripts/open.js', import.meta.url), 'utf8');
+  assert.match(code, /accounts\.setLogin\(now, false\); if \(!first\) accounts\.use\(now\);/);
+  assert.match(code, /if \(!first\) return 'login';/);
+  assert.match(code, /openWindow\(site\.play \?\? site\.url, profileFor\(site\.id, now\)\);/, '第一個帳號去官網登入，不影響後面換的');
 });
 
 /** 假的視窗：stuck 的關不掉 @param {{hwnd:number, pid:number, line:string, stuck?:boolean}[]} list */
