@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import path from 'node:path';
 import { chromeAwake, profileDir } from '../platform/windows/browser.js';
 
-/** @typedef {{id:string, name:string, out?:string}} Account  id：1、2…；usual 是平常用的瀏覽器；out：哪一天打到沒錢（2026-12-25），那天不再自動選它 */
+/** @typedef {{id:string, name:string, out?:string, login?:boolean}} Account  id：1、2…；usual 是平常用的瀏覽器；out：哪一天打到沒錢（2026-12-25），那天不再自動選它；login：要先登入（剛新增，或登入過期了），進得了遊戲就拿掉 */
 
 /** 平常用的 Chrome（蓋住也會更新時才能選） */
 export const USUAL = 'usual';
@@ -40,7 +40,7 @@ export function createAccounts({ base, usual = chromeAwake(), today = dayOf } = 
     // 遊戲代號、id 會變成資料夾名稱：只收小寫字母、數字
     if (typeof last === 'string' && SITE.test(last)) state.last = last;
     for (const [site, g] of Object.entries(/** @type {Record<string, any>} */ (games))) {
-      if (SITE.test(site) && Array.isArray(g?.list)) state.games[site] = { last: typeof g.last === 'string' ? g.last : null, ...(Number.isInteger(g.next) && g.next > 0 ? { next: g.next } : {}), list: g.list.filter((/** @type {any} */ a) => ID.test(a?.id) && typeof a.name === 'string').map((/** @type {any} */ a) => ({ id: a.id, name: a.name, ...(typeof a.out === 'string' ? { out: a.out } : {}) })) };
+      if (SITE.test(site) && Array.isArray(g?.list)) state.games[site] = { last: typeof g.last === 'string' ? g.last : null, ...(Number.isInteger(g.next) && g.next > 0 ? { next: g.next } : {}), list: g.list.filter((/** @type {any} */ a) => ID.test(a?.id) && typeof a.name === 'string').map((/** @type {any} */ a) => ({ id: a.id, name: a.name, ...(typeof a.out === 'string' ? { out: a.out } : {}), ...(a.login === true ? { login: true } : {}) })) };
     }
   } catch { /* 第一次用，或檔案壞了：從一個帳號開始 */ }
   const save = () => { mkdirSync(dir, { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(state)); renameSync(`${file}.tmp`, file); };
@@ -66,15 +66,19 @@ export function createAccounts({ base, usual = chromeAwake(), today = dayOf } = 
     const isOut = (id) => game.list.some((a) => a.id === id && a.out === today());
     /** 從這個帳號往下繞一圈，不含自己 @param {string} id */
     const round = (id) => { const ids = game.list.map((a) => a.id), i = ids.indexOf(id); return i < 0 ? [] : [...ids.slice(i + 1), ...ids.slice(0, i)]; };
+    /** 要先登入嗎；不知道的（以前就有的帳號）當作不用 @param {string} id */
+    const needsLogin = (id) => game.list.some((a) => a.id === id && a.login === true);
     return {
-      all, isOut,
+      all, isOut, needsLogin,
+      /** 記下要不要先登入 @param {string} id @param {boolean} need */
+      setLogin(id, need) { const a = game.list.find((x) => x.id === id); if (!a || needsLogin(id) === need) return; if (need) a.login = true; else delete a.login; save(); },
       /** 記下今天打到沒錢 @param {string} id */
       runOut(id) { const a = game.list.find((x) => x.id === id); if (a) { a.out = today(); save(); } },
       has: (/** @type {unknown} */ id) => all().some((a) => a.id === id),
-      /** 上次用的；沒用過就是第一個。今天已經沒錢了就換下一個還有的，全部都沒錢才照舊。都刪光了就是下一個新的，use 的時候才加進清單 */
-      last() { const id = (all().find((a) => a.id === game.last) ?? all()[0])?.id ?? String(game.next); return isOut(id) ? round(id).find((x) => !isOut(x)) ?? id : id; },
-      /** 沒錢了接著換誰：從這個帳號往下繞一圈，今天已經沒錢的跳過；不含平常的瀏覽器（不能替使用者關掉它） @param {string} id @returns {string[]} */
-      after: (id) => round(id).filter((x) => !isOut(x)),
+      /** 上次用的；沒用過就是第一個。今天已經沒錢了就換下一個還有的（先挑不用登入的），全部都沒錢才照舊。都刪光了就是下一個新的，use 的時候才加進清單 */
+      last() { const id = (all().find((a) => a.id === game.last) ?? all()[0])?.id ?? String(game.next); if (!isOut(id)) return id; const left = round(id).filter((x) => !isOut(x)); return left.find((x) => !needsLogin(x)) ?? left[0] ?? id; },
+      /** 沒錢了接著換誰：從這個帳號往下繞一圈，今天已經沒錢的、要先登入的跳過；不含平常的瀏覽器（不能替使用者關掉它） @param {string} id @returns {string[]} */
+      after: (id) => round(id).filter((x) => !isOut(x) && !needsLogin(x)),
       use(/** @type {string} */ id) { if (!all().length) { game.list.push({ id, name: '帳號 1' }); game.next = Number(id) + 1; } state.last = site; game.last = id; save(); },
       /** @param {unknown} said @returns {Account|{error:string}} */
       add(said) {

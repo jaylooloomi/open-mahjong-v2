@@ -27,6 +27,25 @@ export function signedIn(home) {
   };
 }
 
+/** 標題一直停在遊戲網址多久，就當作沒登入：網站跳出「需登入」的對話框擋著，網頁載不完，Chrome 就拿網址當標題。留一點時間給網路慢的時候 */
+export const STUCK = 15000;
+/**
+ * 沒登入、被對話框擋住了沒。回傳的函式每次給現在的視窗標題和時間，true 是擋住了。
+ * 同時開著官網或登入頁不算：使用者可能正在登入。
+ * @param {string|undefined} play 直接進遊戲的網址 @param {string|undefined} home 官網標題的開頭
+ */
+export function blocked(play, home) {
+  // Chrome 顯示網址時會省略 https:// 和 www.
+  const bare = play?.replace(/^https?:\/\//, ''), urls = bare ? [bare, bare.replace(/^www\./, '')] : [];
+  /** @type {number|null} */
+  let since = null;
+  return (/** @type {string[]} */ titles, /** @type {number} */ now) => {
+    const own = titles.map((t) => t.replace(TAIL, '')), at = own.map((t) => urls.some((u) => t.startsWith(u)));
+    if (!at.includes(true) || own.some((t, i) => !at[i] && ((home && t.startsWith(home)) || SIGN_IN.test(t)))) { since = null; return false; }
+    return now - (since ??= now) >= STUCK;
+  };
+}
+
 /** 選單的視窗標題（三種語言） */
 export const isMenu = (/** @type {string} */ title) => title.replace(TAIL, '') === 'TAIWAN MAHJONG AGENT';
 
