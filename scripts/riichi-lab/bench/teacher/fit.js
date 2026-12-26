@@ -1,43 +1,26 @@
 // 離聽牌還遠、場面平靜時的選牌：用 mortal 的選擇擬合「每種牌留著值多少」（條件式羅吉斯迴歸）。
-//   node scripts/riichi-lab/bench/teacher/fit.js <最少向聽> <最多向聽> 檔案…
+//   node scripts/riichi-lab/bench/teacher/fit.js <最少向聽> <最多向聽> 檔案… [--ev]
+// --ev：近聽牌時用，把進張換成我們算的期望值（跟最好的差多少，單位是最高價值的一成）。
 // 牌山編號 5 的倍數不拿來擬合，只用來檢驗。
 import { readFileSync } from 'node:fs';
 import { kindOf } from '../../../../src/core/tiles.js';
 import { isRedFive } from '../../../../src/core/riichi/tiles.js';
 import { ukeire } from '../../../../src/ai/riichi/efficiency.js';
+import { createBot } from '../../../../src/ai/riichi/bots.js';
+import { KEEP_NAMES, keepFeatures } from '../../../../src/ai/riichi/keep.js';
 import { readTable } from '../../../../src/ai/riichi/table.js';
 import { standard } from '../../../../src/ai/riichi/value.js';
 import { paiOf } from '../mjai.js';
 
-const [, , lo, hi, ...files] = process.argv;
-const NAMES = ['進張', '三元牌', '場風自風', '客風', '字牌剩2', '字牌剩1以下', '役牌對子', '客風對子', '一九', '二八', '三七', '四五六', '數牌對子', '數牌三張', '隔壁1', '隔壁2', '寶牌', '赤牌', '寶牌旁', '同色張數', '三元x巡', '風x巡', '客風x巡', '一九x巡', '現在安全'];
-/** 丟掉 k 會失去什麼 */
-function features(t, c, k, red, uke) {
-  const f = new Float64Array(NAMES.length), n = t.counts[k], r = k % 9, turn = Math.min(12, t.turn) / 6;
-  f[0] = uke / 10;
-  if (k >= 27) {
-    const mine = k >= 31 || k === t.roundWind || k === t.seatWind;
-    if (n === 1) {
-      f[k >= 31 ? 1 : mine ? 2 : 3] = 1; f[k >= 31 ? 20 : mine ? 21 : 22] = turn;
-      if (t.left[k] === 2) f[4] = 1; if (t.left[k] <= 1) f[5] = 1;
-    } else f[mine ? 6 : 7] = 1;
-  } else {
-    f[r === 0 || r === 8 ? 8 : r === 1 || r === 7 ? 9 : r === 2 || r === 6 ? 10 : 11] = 1;
-    if (r === 0 || r === 8) f[23] = turn;
-    if (n === 2) f[12] = 1; if (n >= 3) f[13] = 1;
-    const at = (d) => (r + d >= 0 && r + d < 9 ? t.counts[k + d] : 0);
-    f[14] = (at(1) > 0) + (at(-1) > 0); f[15] = (at(2) > 0) + (at(-2) > 0);
-    for (const d of t.dora) if (d < 27 && d !== k && ((d / 9) | 0) === ((k / 9) | 0) && Math.abs(d - k) <= 2) f[18] = 1;
-    let same = 0; for (let i = 0; i < 9; i++) same += t.counts[k - r + i]; f[19] = same / 5;
-  }
-  f[16] = t.dora.filter((d) => d === k).length; if (red) f[17] = 1;
-  f[24] = t.threats.reduce((s, o) => s + o.risk[k], 0) * 10;
-  for (let i = 1; i < f.length; i++) f[i] = -f[i]; // 丟掉＝失去，權重就是「留著的價值」
-  return f;
-}
+const near = process.argv.includes('--ev'), every = near ? 3 : 1, [, , lo, hi, ...files] = process.argv.filter((x) => x !== '--ev');
+const bot = createBot('standard');
+const NAMES = [near ? '期望值' : '進張', ...KEEP_NAMES];
+/** 丟掉＝失去，所以權重就是「留著的價值」 */
+const features = (t, k, red, uke) => Float64Array.from([uke / 10, ...keepFeatures(t, k, red).map((x) => -x)]);
+let count = 0;
 const data = [];
 for (const file of files) for (const line of readFileSync(file, 'utf8').split('\n')) {
-  if (!line) continue;
+  if (!line || (near && ++count % every)) continue;
   const r = JSON.parse(line);
   if (r.req.kind !== 'turn' || !/^[1-9ESWNPFC]/.test(r.theirs) || !r.tile) continue;
   const t = readTable(r.obs, r.req.seat);
@@ -49,7 +32,12 @@ for (const file of files) for (const line of readFileSync(file, 'utf8').split('\
   const now = Math.min(...cand.map((o) => o.s));
   if (now < Number(lo) || now > Number(hi)) continue;
   const list = cand.filter((o) => o.s === now);
-  for (const o of list) { c[o.k]--; o.f = features(t, c, o.k, o.red, ukeire(c, t.need, t.left, standard).count); c[o.k]++; }
+  if (near) {
+    bot.trace = { table: null, rows: [], calls: [], stay: null }; bot.decide(r.obs, r.req);
+    const ev = new Map(bot.trace.rows.map((x) => [x.kind, x])), top = Math.max(...bot.trace.rows.map((x) => x.ev)), unit = Math.max(300, ...bot.trace.rows.map((x) => x.worth));
+    if (!ev.size) continue;
+    for (const o of list) o.f = Float64Array.from([10 * (ev.get(o.k).ev - top) / unit, ...keepFeatures(t, o.k, o.red).map((x) => -x)]);
+  } else for (const o of list) { c[o.k]--; o.f = features(t, o.k, o.red, ukeire(c, t.need, t.left, standard).count); c[o.k]++; }
   const norm = (p) => p.replace('r', ''), y = list.findIndex((o) => norm(o.pai) === norm(r.theirs)), ours = list.findIndex((o) => norm(o.pai) === norm(r.tile));
   data.push({ test: Number(r.at.split('/')[0]) % 5 === 0, list, y, ours, q: list.map((o) => r.q[o.pai] ?? r.q[norm(o.pai)]), top: r.q[r.theirs] });
 }
@@ -67,3 +55,4 @@ const rate = (l, pick) => { let ok = 0, gap = 0; for (const d of l) { const j = 
 console.log(`${lo}～${hi} 向聽，擬合 ${train.length}、檢驗 ${test.length}（mortal 退向聽 ${test.filter((d) => d.y < 0).length}）`);
 console.log('檢驗：現在', rate(test, (d) => d.ours), '｜擬合後', rate(test, best), '｜擬合組', rate(train, best));
 console.log(NAMES.map((n, i) => `${n} ${w[i].toFixed(2)}`).join('、'));
+console.log('換算成幾張進張：', JSON.stringify([...w].slice(1).map((x) => +(10 * x / w[0]).toFixed(1))));
