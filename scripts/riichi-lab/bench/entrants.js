@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Rng } from '../../../src/core/rng.js';
 import { BOT_KINDS, createBot } from '../../../src/ai/riichi/bots.js';
 import { ExternalBot } from './external.js';
+import { MixBot } from './teacher/mix.js';
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 export const EXT = resolve(process.env.RIICHI_EXT ?? join(BENCH, '../../../output/riichi-ext'));
@@ -17,6 +18,11 @@ export const externalNames = () => readdirSync(join(BENCH, 'entrants')).filter((
 export function entrant(name) {
   if (name === 'majiang') return { name, kind: 'majiang' };
   if (BOT_KINDS.includes(name)) return { name, kind: 'own' };
+  // standard:keep=true,keepNear=1 = 自己的打法改幾個參數
+  const own = /^(\w+):(\w+=.*)$/.exec(name);
+  if (own && BOT_KINDS.includes(own[1])) return { name, kind: 'own', bot: own[1], style: Object.fromEntries(own[2].split(',').map((x) => { const [k, v] = x.split('='); return [k, JSON.parse(v)]; })) };
+  // mix:near+call = standard 打，這幾類局面換 mortal 決定（見 teacher/mix.js）
+  if (name.startsWith('mix:')) return { ...entrant('mortal'), name, mix: name.slice(4).split('+').filter(Boolean) };
   let info;
   // own:basic = 自己的打法走外部程序的介面，驗證介面用
   if (name.startsWith('own:')) info = { name, command: '{node}', args: ['{bench}/own-bot.js', name.slice(4)] };
@@ -28,13 +34,14 @@ export function entrant(name) {
 export function createAgent(e, { onFault = null } = {}) {
   if (e.kind === 'majiang') return null;
   if (e.kind === 'own') {
-    const bot = createBot(e.name);
+    const bot = createBot(e.bot ?? e.name, { style: e.style });
     // 亂打的每一場重新給種子：不然結果會跟這個程序先前打過哪些牌山有關
-    if (e.name === 'random') bot.reset = (seed) => { bot.rng = new Rng(seed); };
+    if ((e.bot ?? e.name) === 'random') bot.reset = (seed) => { bot.rng = new Rng(seed); };
     return bot;
   }
-  return new ExternalBot({
+  const bot = new ExternalBot({
     name: e.name, command: fill(e.command), args: (e.args ?? []).map(fill), cwd: e.cwd ? fill(e.cwd) : undefined, env: Object.fromEntries(Object.entries(e.env ?? {}).map(([k, v]) => [k, fill(v)])),
     timeout: e.timeout, firstTimeout: e.firstTimeout, onFault,
   });
+  return e.mix ? new MixBot(bot, e.mix) : bot;
 }

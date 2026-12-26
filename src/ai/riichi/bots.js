@@ -11,6 +11,7 @@ import { createRules } from '../../core/riichi/rules.js';
 import { shanten } from '../../core/riichi/shape.js';
 import { isRedFive, isYaochu } from '../../core/riichi/tiles.js';
 import { ukeire } from './efficiency.js';
+import { keepWorth } from './keep.js';
 import { placementWorth, winWorth } from './placement.js';
 import { SimpleBot } from './simple.js';
 import { readTable } from './table.js';
@@ -44,6 +45,8 @@ export const STANDARD = Object.freeze({
   deep: 2,             // 向聽數在這以內才算完整的期望值
   swap: 0,             // 向聽不變但牌型變好的牌：好處乘幾倍（大約等於還會摸到幾次）；0 是不算
   swapDeep: 1,         // 幾向聽以內才算
+  keep: false,         // 離聽牌還遠時，用擬合出來的留牌價值選牌（keep.js）
+  keepNear: 0,         // 一、二向聽時也參考留牌價值：乘幾倍；0 是只看期望值
   farStay: 1,          // 離聽牌還遠時，不鳴牌的價值倍率
   far: Object.freeze([0, 0, 0, 900, 500, 250, 100]), // 離聽牌還遠時，各向聽數大約值幾點
 });
@@ -161,8 +164,8 @@ export class RiichiBot {
       const low = Math.min(s, x);
       if (!style.useValue ? low === Math.min(now, nowX) : s === now && s > style.deep) {
         const u = ukeire(c, h.need, t.left, style.useValue ? standard : undefined);
-        order = u.count - keepValue(k, t, isRedFive(tile)) * 0.5;
-        if (!danger) worth = Math.max(worth, this.farWorth(s, T) * (0.6 + Math.max(0, order) / 100));
+        order = u.count - (style.keep ? keepWorth({ ...t, counts: h.counts }, k, isRedFive(tile), 3) : keepValue(k, t, isRedFive(tile)) * 0.5);
+        if (!danger) worth = Math.max(worth, this.farWorth(s, T) * (0.6 + Math.max(style.keep ? -50 : 0, order) / 100));
         if (!style.useValue) { worth = 1e4 + order; riichi = low === 0 && ready.has(k); }
       }
       c[k]++;
@@ -175,7 +178,14 @@ export class RiichiBot {
       if (standard(c, h.need) === now) { const more = ways[0].value.swaps(c, now, o.worth) * style.swap; o.worth += more; o.ev += (1 - o.rate) * more; }
       c[o.kind]++;
     }
-    return out.sort((a, b) => b.ev - a.ev || a.shanten - b.shanten || b.order - a.order || keepValue(a.kind, t, isRedFive(a.tile)) - keepValue(b.kind, t, isRedFive(b.tile)) || a.kind - b.kind);
+    // 一、二向聽：期望值差不多時，照留牌價值選。只影響順序，ev 不變（吃碰還是比 ev）
+    const pick = new Map(out.map((o) => [o, o.ev]));
+    if (style.keepNear && style.useValue && !danger && (now === 1 || now === 2)) {
+      const unit = Math.max(300, ...out.map((o) => o.worth)) * style.keepNear / 100, hand = { ...t, counts: h.counts };
+      for (const o of out) pick.set(o, o.ev - unit * keepWorth(hand, o.kind, isRedFive(o.tile), now));
+    }
+    const by = (/** @type {typeof out[0]} */ o) => /** @type {number} */ (pick.get(o));
+    return out.sort((a, b) => by(b) - by(a) || b.ev - a.ev || a.shanten - b.shanten || b.order - a.order || keepValue(a.kind, t, isRedFive(a.tile)) - keepValue(b.kind, t, isRedFive(b.tile)) || a.kind - b.kind);
   }
 
   /** 離聽牌還遠時大約值幾點 @param {number} s 向聽 @param {number} T 還能摸幾次 */

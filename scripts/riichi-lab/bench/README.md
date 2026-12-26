@@ -6,6 +6,7 @@
 |---|---|
 | `arena.js` | 對戰：參賽者 ×1 對 對手 ×3，每副牌山四場輪流坐四個位子；`--save` 可以中斷後接著跑 |
 | `verify.js` | 證明自己的打法走介面和直接呼叫，每一步都一樣 |
+| `teacher/` | 拿 mortal 當老師的研究工具：旁聽、擬合、換一類決定、立直／默聽分叉；用法見各檔開頭和 `notes/teacher.md` |
 | `mjai.js` | 引擎 ⇄ mjai；**哪些資訊能給策略看，只在 `Feed` 決定** |
 | `external.js`、`pipe-worker.js` | 管外部程序、計數不合法／當掉／超時 |
 | `table-view.js`、`client.js` | 給 JS 轉接用：還原場面、讀寫一行一行的 JSON |
