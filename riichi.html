@@ -128,6 +128,7 @@ const { createRules } = __require("src/core/riichi/rules.js");
 const { shanten } = __require("src/core/riichi/shape.js");
 const { isRedFive, isYaochu } = __require("src/core/riichi/tiles.js");
 const { ukeire } = __require("src/ai/riichi/efficiency.js");
+const { keepWorth } = __require("src/ai/riichi/keep.js");
 const { placementWorth, winWorth } = __require("src/ai/riichi/placement.js");
 const { SimpleBot } = __require("src/ai/riichi/simple.js");
 const { readTable } = __require("src/ai/riichi/table.js");
@@ -161,6 +162,8 @@ const STANDARD = Object.freeze({
   deep: 2,             // 向聽數在這以內才算完整的期望值
   swap: 0,             // 向聽不變但牌型變好的牌：好處乘幾倍（大約等於還會摸到幾次）；0 是不算
   swapDeep: 1,         // 幾向聽以內才算
+  keep: false,         // 離聽牌還遠時，用擬合出來的留牌價值選牌（keep.js）
+  keepNear: 0,         // 一、二向聽時也參考留牌價值：乘幾倍；0 是只看期望值
   farStay: 1,          // 離聽牌還遠時，不鳴牌的價值倍率
   far: Object.freeze([0, 0, 0, 900, 500, 250, 100]), // 離聽牌還遠時，各向聽數大約值幾點
 });
@@ -278,8 +281,8 @@ class RiichiBot {
       const low = Math.min(s, x);
       if (!style.useValue ? low === Math.min(now, nowX) : s === now && s > style.deep) {
         const u = ukeire(c, h.need, t.left, style.useValue ? standard : undefined);
-        order = u.count - keepValue(k, t, isRedFive(tile)) * 0.5;
-        if (!danger) worth = Math.max(worth, this.farWorth(s, T) * (0.6 + Math.max(0, order) / 100));
+        order = u.count - (style.keep ? keepWorth({ ...t, counts: h.counts }, k, isRedFive(tile), 3) : keepValue(k, t, isRedFive(tile)) * 0.5);
+        if (!danger) worth = Math.max(worth, this.farWorth(s, T) * (0.6 + Math.max(style.keep ? -50 : 0, order) / 100));
         if (!style.useValue) { worth = 1e4 + order; riichi = low === 0 && ready.has(k); }
       }
       c[k]++;
@@ -292,7 +295,14 @@ class RiichiBot {
       if (standard(c, h.need) === now) { const more = ways[0].value.swaps(c, now, o.worth) * style.swap; o.worth += more; o.ev += (1 - o.rate) * more; }
       c[o.kind]++;
     }
-    return out.sort((a, b) => b.ev - a.ev || a.shanten - b.shanten || b.order - a.order || keepValue(a.kind, t, isRedFive(a.tile)) - keepValue(b.kind, t, isRedFive(b.tile)) || a.kind - b.kind);
+    // 一、二向聽：期望值差不多時，照留牌價值選。只影響順序，ev 不變（吃碰還是比 ev）
+    const pick = new Map(out.map((o) => [o, o.ev]));
+    if (style.keepNear && style.useValue && !danger && (now === 1 || now === 2)) {
+      const unit = Math.max(300, ...out.map((o) => o.worth)) * style.keepNear / 100, hand = { ...t, counts: h.counts };
+      for (const o of out) pick.set(o, o.ev - unit * keepWorth(hand, o.kind, isRedFive(o.tile), now));
+    }
+    const by = (/** @type {typeof out[0]} */ o) => /** @type {number} */ (pick.get(o));
+    return out.sort((a, b) => by(b) - by(a) || b.ev - a.ev || a.shanten - b.shanten || b.order - a.order || keepValue(a.kind, t, isRedFive(a.tile)) - keepValue(b.kind, t, isRedFive(b.tile)) || a.kind - b.kind);
   }
 
   /** 離聽牌還遠時大約值幾點 @param {number} s 向聽 @param {number} T 還能摸幾次 */
@@ -610,6 +620,66 @@ function discards(counts, need, left, allowed = Array.from({ length: 34 }, (_, k
     c[k]++;
   }
   return out.sort((a, b) => a.shanten - b.shanten || b.count - a.count || a.discard - b.discard);
+}
+
+});
+// ── src/ai/riichi/keep.js
+define("src/ai/riichi/keep.js", function (exports, __require) {
+'use strict';
+Object.defineProperties(exports, {
+  "KEEP_NAMES": { enumerable: true, get: () => KEEP_NAMES },
+  "keepFeatures": { enumerable: true, get: () => keepFeatures },
+  "keepWorth": { enumerable: true, get: () => keepWorth },
+});
+// @ts-check
+/**
+ * 離聽牌還遠時，一張牌留著值多少（單位：幾張進張）。
+ * 分數是拿 mortal 在同樣局面的選擇擬合出來的，見 docs/bot-research.md；工具是 scripts/riichi-lab/bench/teacher/。
+ */
+/** @typedef {import('./table.js').Table} Table */
+
+const KEEP_NAMES = Object.freeze(['三元牌', '場風自風', '客風', '字牌剩2', '字牌剩1以下', '役牌對子', '客風對子', '一九', '二八', '三七', '四五六', '數牌對子', '數牌三張', '隔壁1', '隔壁2', '寶牌', '赤牌', '寶牌旁', '同色張數', '三元x巡', '風x巡', '客風x巡', '一九x巡']);
+
+/** 丟掉 k 會失去哪些東西 @param {Pick<Table, 'counts'|'left'|'dora'|'roundWind'|'seatWind'|'turn'>} t @param {number} k @param {boolean} red @returns {Float64Array} */
+function keepFeatures(t, k, red) {
+  const f = new Float64Array(KEEP_NAMES.length), n = t.counts[k], r = k % 9, turn = Math.min(12, t.turn) / 6;
+  if (k >= 27) {
+    const mine = k >= 31 || k === t.roundWind || k === t.seatWind;
+    if (n > 1) f[mine ? 5 : 6] = 1;
+    else {
+      const i = k >= 31 ? 0 : mine ? 1 : 2;
+      f[i] = 1; f[19 + i] = turn;
+      if (t.left[k] === 2) f[3] = 1;
+      if (t.left[k] <= 1) f[4] = 1;
+    }
+  } else {
+    const at = (/** @type {number} */ d) => (r + d >= 0 && r + d < 9 && t.counts[k + d] ? 1 : 0);
+    f[r === 0 || r === 8 ? 7 : r === 1 || r === 7 ? 8 : r === 2 || r === 6 ? 9 : 10] = 1;
+    if (r === 0 || r === 8) f[22] = turn;
+    if (n === 2) f[11] = 1;
+    if (n >= 3) f[12] = 1;
+    f[13] = at(1) + at(-1); f[14] = at(2) + at(-2);
+    if (t.dora.some((d) => d < 27 && d !== k && ((d / 9) | 0) === ((k / 9) | 0) && Math.abs(d - k) <= 2)) f[17] = 1;
+    for (let i = 0; i < 9; i++) f[18] += t.counts[k - r + i] / 5;
+  }
+  f[15] = t.dora.filter((d) => d === k).length;
+  if (red) f[16] = 1;
+  return f;
+}
+
+/** 擬合出來的分數，順序同 KEEP_NAMES。far：三向聽以上，單位是幾張進張；near：[1]、[2] 向聽，單位是這手牌價值的百分之幾 */
+const FAR = Object.freeze([3.1, 1.5, -20.2, -4.6, -12.7, 25.6, 21.8, -16.4, 5.1, 8.5, 8.1, 13.8, 11.7, 10.5, 8.5, 19.9, 11.9, 1.9, 2.1, 8.2, 15.5, 29.4, 16.4]);
+const NEAR = Object.freeze([
+  Object.freeze([-8.2, -3.6, -8.9, 1.6, -0.3, 8, 6.9, -6.5, 2.9, 3.5, 5.7, -3.8, 3.2, 5.4, 3.8, 9, 6.6, 2.6, 0.9, 13, 12.9, 15.1, 9.5]),
+  Object.freeze([-9.1, -6.1, -18.2, -2.5, -3.5, 10.7, 20.1, -13.6, 3.4, 7.8, 10.1, -0.3, 1.2, 5.4, 5.3, 13.2, 18.7, 0.7, 2.2, 18, 18.6, 24.9, 13.4]),
+]);
+
+/** 留著值多少 @param {Pick<Table, 'counts'|'left'|'dora'|'roundWind'|'seatWind'|'turn'>} t @param {number} k @param {boolean} red @param {number} s 打完幾向聽（1 以上） */
+function keepWorth(t, k, red, s) {
+  const f = keepFeatures(t, k, red), w = NEAR[s - 1] ?? FAR;
+  let sum = 0;
+  for (let i = 0; i < f.length; i++) sum += f[i] * w[i];
+  return sum;
 }
 
 });
