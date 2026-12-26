@@ -200,6 +200,12 @@ func (t *benchTable) on(e benchEvent) (err error) {
 		}
 	}()
 	t.e = e
+	// 吃碰的回答只是想叫，可能被別家的碰、槓搶走。有人摸牌，或別家打牌、鳴牌，就表示那次沒叫成，預定要切的牌作廢。
+	// 立直成立、新寶牌會夾在回答和自己的吃碰中間，不能算。
+	_, meld := benchMelds[e.Type]
+	if e.Type == "tsumo" || (e.Actor != t.seat && (meld || e.Type == "dahai")) {
+		t.plan = -1
+	}
 	switch e.Type {
 	case "start_game":
 		*t = *newBenchTable()
