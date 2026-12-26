@@ -161,7 +161,7 @@ export const PANEL_TEXT = Object.freeze({ round: [0, -0.62, 0.82], wall: [0, 0.4
 /** 立直棒的中間 */
 export const STICK_AT = Object.freeze([0, 1.61]);
 /** 畫面上固定的框：寶牌、本場與立直棒的字、按鈕、吃法、結算的確認鈕 */
-export const HUD = Object.freeze({ dora: { x: 24, y: 20, w: 36, h: 49, step: 39 }, honba: { x: 24, y: 88, size: 17 }, deposits: { x: 112, y: 88, size: 17 }, button: { right: 1140, y: 530, w: 118, h: 50, gap: 12 }, variants: { cx: 640, y: 440, h: 76, pad: 10, step: 42, w: 41, top: 10, tileH: 56, gap: 14 }, next: { x: 894, y: 588, w: 180, h: 54 } });
+export const HUD = Object.freeze({ dora: { x: 24, y: 20, w: 36, h: 49, step: 39 }, honba: { x: 24, y: 88, size: 17 }, deposits: { x: 112, y: 88, size: 17 }, button: { right: 1140, y: 530, w: 118, h: 50, gap: 12 }, variants: { cx: 640, y: 440, h: 76, pad: 10, step: 42, w: 41, top: 10, tileH: 56, gap: 14 }, waits: { left: 250, right: 740, y: 518, h: 71, label: 52, step: 42 }, next: { x: 894, y: 588, w: 180, h: 54 } });
 /** 剛打出的牌上面的箭頭：尖端離桌面多高、上下晃多少 */
 export const POINTER = Object.freeze({ z: 1.35, swing: 0.18 });
 
@@ -176,6 +176,18 @@ export function variantBoxes(counts) {
 const FACES = [{ x: 62, y: 506, kind: 'cat', outfit: '#3d7f9e' }, { x: 1216, y: 300, kind: 'tiger', outfit: '#9e4f3d' }, { x: 852, y: 52, kind: 'rabbit', outfit: '#6c57a8' }, { x: 64, y: 300, kind: 'panda', outfit: '#3f8a5c' }];
 /** 喊出來的字在哪裡 */
 const SHOUTS = [[640, 500], [960, 300], [640, 150], [320, 300]];
+
+/** 建議的動作在畫面上是哪一張牌、哪個按鈕、哪一種吃法 @param {any} a @param {any} ask @returns {{tile?:number, button?:string, variant?:number}|null} */
+export function tipOf(a, ask) {
+  if (!ask) return null;
+  if (ask.mode === 'variants') {
+    const key = (/** @type {any} */ x) => `${x.type} ${x.kind ?? x.base ?? ''} ${(x.tiles ?? []).slice().sort((/** @type {number} */ p, /** @type {number} */ q) => p - q)}`;
+    const n = ask.variants.findIndex((/** @type {any} */ v) => key(v.action) === key(a));
+    return n < 0 ? null : { variant: n };
+  }
+  if (a.type === 'discard') return a.ready && ask.mode === 'main' ? { button: 'ready' } : !a.ready && ask.mode === 'ready' ? { button: 'back' } : { tile: a.tile };
+  return ask.mode === 'main' ? { button: /kong/i.test(a.type) ? 'kong' : a.type } : { button: 'back' };
+}
 
 /**
  * @param {any} f    RiichiTable.frame()
@@ -265,6 +277,19 @@ export function buildScene(f, ui = {}) {
     hits.push({ x: 12, y, w: 126, h: 28, act: { type: 'toggle', key } });
   });
 
+  // 聽什麼牌、各剩幾張：在自己的牌河和手牌中間、按鈕左邊，不蓋住副露和牌河；張數多就縮小
+  if (ui.waits && !screen) {
+    const w = ui.waits, n = w.waits.length, B = HUD.button, W = HUD.waits;
+    const right = Math.min(W.right, B.right - (ask ? (ask.mode === 'main' ? ask.buttons.length : 1) : 0) * (B.w + B.gap) - B.gap), step = Math.min(W.step, Math.floor((right - W.left - W.label) / n)), x = right - W.label - n * step, k = step / W.step;
+    hud.push({ type: 'box', x, y: W.y, w: right - x, h: W.h, fill: COLOR.panel, r: 10 }, { type: 'text', x: x + 23, y: W.y + (w.furiten ? 28 : 40), text: '聽', size: 19, color: COLOR.gold, align: 'center', bold: true });
+    if (w.furiten) hud.push({ type: 'text', x: x + 23, y: W.y + 52, text: '振聽', size: 15, color: '#ff8d6b', align: 'center', bold: true });
+    w.waits.forEach((/** @type {any} */ t, /** @type {number} */ i) => { const left = x + W.label - 6 + i * step; hud.push({ type: 'tile', x: left, y: W.y + 5, w: 34 * k, h: 46 * k, kind: t.kind, dim: !t.left }, { type: 'text', x: left + 17 * k, y: W.y + 65, text: k < 1 ? `${t.left}` : `${t.left}張`, size: 14, color: t.left ? '#e8e2d0' : '#8a94a0', align: 'center' }); });
+  }
+
+  // 打牌建議：金色箭頭指著建議的牌、按鈕或吃法。選立直要打哪張之前，先指著立直鈕
+  const tip = !screen && f.advice ? tipOf(f.advice.action, ask) : null, point = (/** @type {number} */ x, /** @type {number} */ y) => hud.push({ type: 'tip', x, y });
+  if (tip?.tile !== undefined) { const t = mine.hand.find((x) => x.tile === tip.tile); if (t) point(t.x + MINE.w / 2, MINE.y - 4 - (ui.hover === t.tile ? 16 : 0)); }
+
   // 按鈕、倒數、吃法
   if (ask && !screen) {
     const list = ask.mode === 'main' ? ask.buttons : [{ id: 'back', label: '取消' }];
@@ -272,6 +297,7 @@ export function buildScene(f, ui = {}) {
       const { w, h, y } = HUD.button, x = HUD.button.right - (list.length - i) * (w + HUD.button.gap);
       hud.push({ type: 'button', x, y, w, h, label: b.label, fill: BUTTONS[b.id] ?? '#59636f' });
       hits.push({ x, y, w, h, act: { type: 'press', id: b.id } });
+      if (tip?.button === b.id) point(x + w / 2, y - 3);
     });
     if (ask.mode === 'variants') {
       const V = HUD.variants;
@@ -279,17 +305,10 @@ export function buildScene(f, ui = {}) {
         hud.push({ type: 'box', x: b.x, y: V.y, w: b.w, h: V.h, fill: COLOR.panel, stroke: COLOR.gold, r: 10 });
         b.tiles.forEach((x, i) => hud.push({ type: 'tile', x, y: V.y + V.top, w: V.w, h: V.tileH, tile: ask.variants[n].tiles[i] }));
         hits.push({ x: b.x, y: V.y, w: b.w, h: V.h, act: { type: 'choose', n } });
+        if (tip?.variant === n) point(b.x + b.w / 2, V.y - 3);
       });
     }
     if (f.options.timer) hud.push({ type: 'text', x: 1210, y: 556, text: ask.base > 0 ? `${Math.ceil(ask.base / 1000)}+${Math.ceil(f.bank / 1000)}` : `${Math.ceil(f.bank / 1000)}`, size: 34, color: ask.base <= 0 && f.bank < 6000 ? '#ff6b5a' : '#ffe9a0', align: 'center', bold: true });
-  }
-
-  // 聽什麼牌、各剩幾張
-  if (ui.waits && !screen) {
-    const w = ui.waits, wide = Math.max(w.waits.length * 48 + 24, w.furiten ? 150 : 100), x = 158, y = 486;
-    hud.push({ type: 'box', x, y, w: wide + 34, h: 108, fill: COLOR.panel, r: 10 }, { type: 'text', x: x + 20, y: y + 30, text: '聽', size: 19, color: COLOR.gold, align: 'center', bold: true });
-    if (w.furiten) hud.push({ type: 'text', x: x + 21, y: y + 60, text: '振聽', size: 15, color: '#ff8d6b', align: 'center', bold: true });
-    w.waits.forEach((/** @type {any} */ t, /** @type {number} */ i) => hud.push({ type: 'tile', x: x + 44 + i * 48, y: y + 10, w: 42, h: 57, kind: t.kind, dim: !t.left }, { type: 'text', x: x + 65 + i * 48, y: y + 88, text: `${t.left}張`, size: 15, color: t.left ? '#e8e2d0' : '#8a94a0', align: 'center' }));
   }
 
   // 喊出來的字
