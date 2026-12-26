@@ -16,6 +16,9 @@ export const externalNames = () => readdirSync(join(BENCH, 'entrants')).filter((
 export function entrant(name) {
   if (name === 'majiang') return { name, kind: 'majiang' };
   if (BOT_KINDS.includes(name)) return { name, kind: 'own' };
+  // standard:keep=true,keepNear=1 = 自己的打法改幾個參數
+  const own = /^(\w+):(\w+=.*)$/.exec(name);
+  if (own && BOT_KINDS.includes(own[1])) return { name, kind: 'own', bot: own[1], style: Object.fromEntries(own[2].split(',').map((x) => { const [k, v] = x.split('='); return [k, JSON.parse(v)]; })) };
   let info;
   // own:basic = 自己的打法走外部程序的介面，驗證介面用
   if (name.startsWith('own:')) info = { name, command: '{node}', args: ['{bench}/own-bot.js', name.slice(4)] };
@@ -26,7 +29,7 @@ export function entrant(name) {
 /** majiang-ai 回傳 null（versus.js 的約定） */
 export function createAgent(e, { onFault = null } = {}) {
   if (e.kind === 'majiang') return null;
-  if (e.kind === 'own') return createBot(e.name);
+  if (e.kind === 'own') return createBot(e.bot ?? e.name, { style: e.style });
   return new ExternalBot({
     name: e.name, command: fill(e.command), args: (e.args ?? []).map(fill), cwd: e.cwd ? fill(e.cwd) : undefined, env: Object.fromEntries(Object.entries(e.env ?? {}).map(([k, v]) => [k, fill(v)])),
     timeout: e.timeout, firstTimeout: e.firstTimeout, onFault,
