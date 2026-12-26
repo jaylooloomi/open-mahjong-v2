@@ -76,6 +76,7 @@ export class ExternalBot {
       if (got.dead) return this.fault('crash', got.dead, hand, req);
       let reply;
       try { reply = JSON.parse(got.line); } catch { return this.fault('illegal', `不是 JSON：${got.line.slice(0, 200)}`, hand, req); }
+      if (reply === null || typeof reply !== 'object' || Array.isArray(reply)) return this.fault('illegal', `不是物件：${got.line.slice(0, 200)}`, hand, req);
       if (reply.seq !== seq) { if (typeof reply.seq === 'number' && reply.seq < seq) continue; return this.fault('illegal', `seq 不對：${got.line.slice(0, 200)}`, hand, req); }
       this.fresh = false;
       if (reply.type === 'error') return this.fault('error', String(reply.message ?? ''), hand, req);

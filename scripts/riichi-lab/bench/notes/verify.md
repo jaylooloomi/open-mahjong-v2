@@ -187,3 +187,15 @@ node scripts/riichi-lab/bench/adapters/akagi/check.js 20 審查d 例子
 - AlphaJong 的對照只跑 1 場新種子，立直宣言、和牌、槓不在它的對照範圍。
 - 「mahjong-helper 的規則在試跑前就定好」是原報告的說法，沒有辦法查證。
 - 模型權重是怎麼訓練的、強不強，不在這次範圍。
+
+## PR 審查後的修正（2026-12-27）
+
+Codex 在 [PR 230](https://github.com/jaylooloomi/taiwan-mahjong-agent/pull/230) 提了五項，都確認是真的問題，已修正並加測試：
+
+1. 外部程序回答 JSON 的 `null` 會讓整個子程序當掉 → 現在算一次不合法。
+2. 槓只看第一張牌或牌名，少說、說錯用掉的牌也會被接受 → 現在整組都要對。
+3. `verify.js` 用 `majiang` 當對手時沒有逐步比動作 → 現在有比；`basic` 1,007 步、`standard` 716 步全部相同。
+4. `own:simple` 的吃會被當成不合法 → 已修正（比賽沒有用到 `simple`）。
+5. `random` 的結果跟先前打過哪些牌山有關 → 每一場重新給種子（比賽沒有用到 `random`）。
+
+第 2 項可能影響「不合法 0 次」，所以用修正後的程式重打 38 副已公布的牌山：Mortal 20、`standard` 對 Mortal 4、Akagi 10、AlphaJong 2、mahjong-helper 2。全部逐欄相同（不比時間），不合法 0 次。這是抽查，沒有全部重跑。Akagi、AlphaJong 是直接回傳裁判給的選項，mahjong-helper 不槓，所以只有 Mortal 會自己組出槓的內容。

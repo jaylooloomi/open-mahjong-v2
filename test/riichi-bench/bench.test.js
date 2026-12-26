@@ -12,6 +12,8 @@ import { Feed, kindOfPai, paiOf, paiOfKind, possibleActions, toAction } from '..
 import { playMatch } from '../../scripts/riichi-lab/bench/play.js';
 import { compare, measure } from '../../scripts/riichi-lab/bench/stats.js';
 import { TableView } from '../../scripts/riichi-lab/bench/table-view.js';
+import { playWall } from '../../scripts/riichi-lab/bench/arena.js';
+import { createAgent, entrant } from '../../scripts/riichi-lab/bench/entrants.js';
 import { verify } from '../../scripts/riichi-lab/bench/verify.js';
 
 const BAD = fileURLToPath(new URL('./bad-bot.js', import.meta.url));
@@ -33,6 +35,54 @@ test('走介面的 basic、standard 和直接呼叫完全相同', async () => {
     assert.ok(r.steps > 200);
     for (const f of r.faults) assert.deepEqual(f, { illegal: 0, timeout: 0, crash: 0, error: 0, fill: {} });
   }
+});
+
+test('simple 走介面也相同（吃沒有說用哪兩張）', async () => {
+  const r = verify('simple', 3, 'smoke');
+  await r.close();
+  for (const f of r.faults) assert.equal(f.illegal, 0);
+});
+
+test('跟 majiang-ai 同桌時也回報每一家的每個動作（verify.js 靠它逐步比）', () => {
+  // majiang-ai 很慢，看到夠多就停
+  const seen = [0, 0, 0, 0], enough = new Error('夠了');
+  assert.throws(() => playMatch({ agents: [createBot('basic'), null, null, null], seed: '同桌', onAction: (hand, seat, req, a) => {
+    assert.ok(req.seat === seat && a.type);
+    if (++seen[seat] && seen.every((n) => n >= 10)) throw enough;
+  } }), enough);
+});
+
+test('槓：用掉的牌要整組說對，少說、說錯都不合法', () => {
+  const hand = handOf({ hands: ['1111m5555p234s9sE', '', '', ''], draws: 'N' }), req = hand.requestFor(0), list = possibleActions(hand, req).filter((a) => a.type === 'ankan');
+  assert.equal(list.length, 2);
+  for (const a of list) {
+    assert.equal(toAction(hand, req, a).kind, kindOfPai(a.consumed[0]));
+    for (const consumed of [a.consumed.slice(0, 1), undefined, [...a.consumed.slice(0, 3), 'E']]) assert.equal(toAction(hand, req, { ...a, consumed }), null);
+  }
+  const five = list.find((a) => a.consumed.includes('5pr'));
+  assert.equal(toAction(hand, req, { ...five, consumed: ['5p', '5p', '5p', '5p'] }), null, '赤牌要說對');
+});
+
+test('加槓、大明槓也要整組說對', () => {
+  const seen = new Set(), check = { decide(obs, req, { hand }) {
+    for (const a of possibleActions(hand, req).filter((x) => x.type === 'kakan' || x.type === 'daiminkan')) {
+      seen.add(a.type);
+      assert.ok(toAction(hand, req, a));
+      assert.equal(toAction(hand, req, { ...a, consumed: undefined }), null);
+      assert.equal(toAction(hand, req, { ...a, consumed: a.consumed.slice(1) }), null);
+      assert.equal(toAction(hand, req, { ...a, pai: 'x' }), null);
+    }
+    return this.bot.decide(obs, req);
+  } };
+  const agents = [0, 1, 2, 3].map((s) => ({ ...check, bot: createBot('random', { seed: `槓${s}` }) }));
+  for (let i = 0; i < 10; i++) playMatch({ agents, seed: `槓${i}` });
+  assert.deepEqual([...seen].sort(), ['daiminkan', 'kakan']);
+});
+
+test('random 的成績和先前打過哪些牌山無關', () => {
+  const table = () => ({ me: createAgent(entrant('random')), foes: [0, 1, 2].map(() => createAgent(entrant('basic'))) }), pick = ({ time, slow, ...r }) => r, used = table();
+  playWall(used, 'repro', 0);
+  assert.deepEqual(pick(playWall(used, 'repro', 1)), pick(playWall(table(), 'repro', 1)));
 });
 
 test('只給看得到的：把別家手牌、牌山、裏寶牌全部換掉，送給策略的每一行都不變', () => {
@@ -118,7 +168,7 @@ test('碰的事件；別家的配牌和摸牌是問號', () => {
 });
 
 test('不合法、當掉、超時、不是 JSON、自己回報錯誤：都計數，牌局照樣打完', async () => {
-  const want = { illegal: 'illegal', crash: 'crash', hang: 'timeout', text: 'illegal', error: 'error' };
+  const want = { illegal: 'illegal', crash: 'crash', hang: 'timeout', text: 'illegal', null: 'illegal', error: 'error' };
   await Promise.all(Object.entries(want).map(async ([mode, kind]) => {
     const seen = [], bot = new ExternalBot({ name: mode, command: process.execPath, args: [BAD, mode], timeout: 300, onFault: (f) => seen.push(f.kind) });
     playMatch({ agents: [bot, createBot('basic'), createBot('basic'), createBot('basic')], seed: '壞' });

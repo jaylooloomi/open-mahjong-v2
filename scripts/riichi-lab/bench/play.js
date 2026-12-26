@@ -6,8 +6,8 @@ import { playVersus } from '../versus.js';
 
 /** @param {{agents:any[], seed:string, onHand?:Function, onDecide?:(ms:number, seat:number)=>void, onAction?:Function}} o  agents[seat] 是 null 的由 majiang-ai 打 */
 export function playMatch({ agents, seed, onHand = null, onDecide = null, onAction = null }) {
-  for (const a of agents) a?.reset?.();
-  if (agents.includes(null)) return playVersus({ agents, seed, startingDealer: 0, onHand, onDecide, onTheirs: onDecide });
+  agents.forEach((a, seat) => a?.reset?.(`${seed}/${seat}`));
+  if (agents.includes(null)) return playVersus({ agents, seed, startingDealer: 0, onHand, onDecide, onTheirs: onDecide, onAction });
   const match = new Match({ rules: OURS, seed, startingDealer: 0 });
   while (!match.over) {
     const hand = match.startHand({ wallOrder: wallOrderOf(makeWall(new Rng(`${seed}/wall-${match.handNumber + 1}`), null)) });

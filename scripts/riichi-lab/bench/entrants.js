@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Rng } from '../../../src/core/rng.js';
 import { BOT_KINDS, createBot } from '../../../src/ai/riichi/bots.js';
 import { ExternalBot } from './external.js';
 
@@ -26,7 +27,12 @@ export function entrant(name) {
 /** majiang-ai 回傳 null（versus.js 的約定） */
 export function createAgent(e, { onFault = null } = {}) {
   if (e.kind === 'majiang') return null;
-  if (e.kind === 'own') return createBot(e.name);
+  if (e.kind === 'own') {
+    const bot = createBot(e.name);
+    // 亂打的每一場重新給種子：不然結果會跟這個程序先前打過哪些牌山有關
+    if (e.name === 'random') bot.reset = (seed) => { bot.rng = new Rng(seed); };
+    return bot;
+  }
   return new ExternalBot({
     name: e.name, command: fill(e.command), args: (e.args ?? []).map(fill), cwd: e.cwd ? fill(e.cwd) : undefined, env: Object.fromEntries(Object.entries(e.env ?? {}).map(([k, v]) => [k, fill(v)])),
     timeout: e.timeout, firstTimeout: e.firstTimeout, onFault,

@@ -10,10 +10,10 @@ import { OURS, THEIRS, kindOfPai, makeWall, paiOf, wallOrderOf } from './crossch
 const digits = (m) => m.match(/\d/g).map((d) => +d || 5), baseOf = (m) => Math.min(...digits(m)) - 1 + 9 * 'mps'.indexOf(m[0]);
 
 class Versus extends Majiang.Game {
-  constructor({ agents, seed, startingDealer, onHand, onDecide, onShadow = null, onTheirs = null }) {
+  constructor({ agents, seed, startingDealer, onHand, onDecide, onShadow = null, onTheirs = null, onAction = null }) {
     // onShadow：我們的座位也放一個 majiang-ai 旁聽，記下同一個局面它會怎麼做（不影響牌局）
     super(agents.map((a) => (a && !onShadow ? null : new Player())), null, THEIRS);
-    Object.assign(this, { agents, seed, startingDealer, onHand, onDecide, onShadow, onTheirs });
+    Object.assign(this, { agents, seed, startingDealer, onHand, onDecide, onShadow, onTheirs, onAction });
   }
 
   kaiju() { this.match = new Match({ rules: OURS, seed: this.seed, startingDealer: this.startingDealer }); super.kaiju(this.startingDealer); }
@@ -51,6 +51,7 @@ class Versus extends Majiang.Game {
         this.onShadow?.({ seat, req, obs: this.match.observe(seat), ours: action, theirs: this.toAction(seat, req, this._reply[seat]) });
         this._reply[seat] = this.toReply(seat, action);
       } else { action = this.toAction(seat, req, this._reply[seat]); this.onTheirs?.(took[seat], seat); }
+      this.onAction?.(this.hand, seat, req, action);
       this.hand.submit(seat, action);
     }
   }

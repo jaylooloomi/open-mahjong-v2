@@ -10,6 +10,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (n === 3) {
     if (mode === 'crash') process.exit(3);
     if (mode === 'hang') return;
+    if (mode === 'null') { console.log('null'); return; }
     if (mode === 'text') { console.log('hello'); return; }
     if (mode === 'illegal') { console.log(JSON.stringify({ type: 'dahai', pai: '9z', tsumogiri: false, seq: e.seq })); return; }
     if (mode === 'error') { console.log(JSON.stringify({ type: 'error', message: 'x', seq: e.seq })); return; }

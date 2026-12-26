@@ -134,6 +134,8 @@ export function possibleActions(hand, req) {
   return out;
 }
 
+/** 槓也要整組對得上（用掉哪幾張、赤牌有沒有說對），不能幫對方猜 */
+const kongOf = (hand, req, reply) => possibleActions(hand, req).find((a) => a.type === reply.type && (a.type === 'ankan' || a.pai === reply.pai) && sorted(a.consumed) === sorted(reply.consumed));
 const sorted = (list) => (Array.isArray(list) ? list.slice().sort().join() : '');
 
 /**
@@ -151,10 +153,10 @@ export function toAction(hand, req, reply, riichi = false) {
     case 'hora': return has('tsumo') ?? has('ron');
     case 'ryukyoku': return has('abort');
     case 'dahai': return req.options.find((o) => o.type === 'discard' && !!o.ready === riichi && paiOf(o.tile) === reply.pai && (o.tile === p.drawn) === !!reply.tsumogiri) ?? null;
-    case 'ankan': return req.options.find((o) => o.type === 'concealedKong' && paiOfKind(o.kind) === String(reply.consumed?.[0]).replace('r', '')) ?? null;
-    case 'kakan': return req.options.find((o) => o.type === 'addedKong' && paiOfKind(o.kind) === String(reply.pai).replace('r', '')) ?? null;
+    case 'ankan': { const c = kongOf(hand, req, reply); return c ? req.options.find((o) => o.type === 'concealedKong' && o.kind === kindOfPai(c.consumed[0])) : null; }
+    case 'kakan': { const c = kongOf(hand, req, reply); return c ? req.options.find((o) => o.type === 'addedKong' && o.kind === kindOfPai(c.pai)) : null; }
     case 'pon': { const c = possibleActions(hand, req).find((a) => a.type === 'pon'); return c && c.pai === reply.pai && sorted(c.consumed) === sorted(reply.consumed) ? has('pong') : null; }
-    case 'daiminkan': return has('kong') && paiOf(req.tile) === reply.pai ? has('kong') : null;
+    case 'daiminkan': return kongOf(hand, req, reply) ? has('kong') : null;
     case 'chi': {
       const c = possibleActions(hand, req).find((a) => a.type === 'chi' && a.pai === reply.pai && sorted(a.consumed) === sorted(reply.consumed));
       if (!c) return null;

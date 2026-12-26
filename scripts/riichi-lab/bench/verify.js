@@ -2,18 +2,21 @@
 //   node scripts/riichi-lab/bench/verify.js basic 100 smoke      （打法 場數 種子；加第四個參數 majiang 就換成 majiang-ai 當對手）
 import { pathToFileURL } from 'node:url';
 import { createAgent, entrant } from './entrants.js';
-import { paiOf } from './mjai.js';
+import { kindOfPai, paiOf, possibleActions } from './mjai.js';
 import { playMatch } from './play.js';
 
-const say = (hand, seat, a) => `${seat} ${a.type} ${a.tile === undefined ? '' : paiOf(a.tile) + (a.tile === hand.players[seat].drawn ? '_' : '') + (a.ready ? '*' : '')}${a.kind ?? ''}${a.base ?? ''}${a.tiles ? a.tiles.map(paiOf) : ''}`;
+/** 吃的時候沒說用哪兩張，引擎會先用赤的，也就是 possible_actions 裡同一組的第一個 */
+const used = (hand, req, a) => (a.type !== 'chow' ? '' : a.tiles ? a.tiles.map(paiOf) : possibleActions(hand, req).find((x) => x.type === 'chi' && Math.min(...[x.pai, ...x.consumed].map(kindOfPai)) === a.base).consumed);
+const say = (hand, seat, req, a) => `${seat} ${a.type} ${a.tile === undefined ? '' : paiOf(a.tile) + (a.tile === hand.players[seat].drawn ? '_' : '') + (a.ready ? '*' : '')}${a.kind ?? ''}${a.base ?? ''}${used(hand, req, a)}`;
 
 export function trace(make, seed) {
   const steps = [], agents = make();
-  const match = playMatch({ agents, seed, onAction: (hand, seat, req, a) => steps.push(say(hand, seat, a)), onHand: (hand, r) => steps.push(`${r.type} ${r.deltas}`) });
+  const match = playMatch({ agents, seed, onAction: (hand, seat, req, a) => steps.push(say(hand, seat, req, a)), onHand: (hand, r) => steps.push(`${r.type} ${r.deltas}`) });
   return { steps, points: match.points };
 }
 
 export function verify(kind, matches, seed, foe = kind) {
+  if (kind === 'random') throw new RangeError('random 不能驗證：種子不會告訴外部程序，兩邊本來就不同');
   const wrap = Array.from({ length: 4 }, () => createAgent(entrant(`own:${kind}`)));
   let steps = 0;
   for (let i = 0; i < matches; i++) {
