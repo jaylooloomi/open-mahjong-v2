@@ -79,7 +79,7 @@ test('選單上的帳號：可以新增、改名，選了誰就用誰；沒有�
   assert.ok(!('error' in menu));
   t.after(menu.close);
   const post = async (/** @type {string} */ to, /** @type {unknown} */ body) => { const r = await fetch(menu.url + to, { method: 'POST', body: JSON.stringify(body) }); return [r.status, await r.json()]; };
-  assert.deepEqual(await post('account', { site: 'godcome', name: ' 小  號 ' }), [200, { id: '2', name: '小 號' }]);
+  assert.deepEqual(await post('account', { site: 'godcome', name: ' 小  號 ' }), [200, { id: '2', name: '小 號', login: true }], '新帳號要先登入');
   assert.deepEqual([(await post('lang', { lang: 'ja' }))[0], (await post('lang', { lang: 'fr' }))[0], accounts.lang(), createAccounts({ base, usual: false }).lang()], [200, 400, 'ja', 'ja'], '選過的語言會記得');
   assert.deepEqual(await post('account', { site: 'godcome', id: '1', name: '本尊' }), [200, { id: '1', name: '本尊' }]);
   assert.equal((await post('account', { site: 'godcome', name: '本尊' }))[0], 400, '名稱重複');
@@ -90,6 +90,7 @@ test('選單上的帳號：可以新增、改名，選了誰就用誰；沒有�
   assert.deepEqual(await post('account', { site: 'mingxing', id: '2', remove: true }), [200, { id: '2' }]);
   const shown = JSON.parse(/** @type {RegExpExecArray} */ (/ACCOUNTS = (\{.*\}), LANG = "ja";/.exec(await (await fetch(menu.url)).text()))[1]);
   assert.deepEqual([shown.godcome, shown.mingxing, shown.majsoul].map((g) => g.list.map((/** @type {any} */ a) => a.name)), [['本尊', '小 號'], [], ['帳號 1']]);
+  assert.deepEqual(shown.godcome.list.map((/** @type {any} */ a) => a.login), [false, true], '選單標得出誰要登入');
   assert.ok(!('sandbox' in shown) && !('riichisandbox' in shown), '不用登入的沒有帳號');
   assert.equal((await post('start', { site: 'godcome', mode: 'max', account: '9' }))[0], 400);
   const started = post('start', { site: 'godcome', mode: 'max', account: '2' }), { plan, reply } = await menu.chosen;
