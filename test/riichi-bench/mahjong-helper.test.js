@@ -78,6 +78,39 @@ test('碰：碰完切它一起推薦的那張；大明槓不叫', { skip }, () =
   assert.match(k.fill, /不槓/); assert.notEqual(k.type, 'daiminkan');
 });
 
+test('吃被別家的碰、大明槓搶走：忘掉那次要切的牌，之後照樣分析', { skip }, () => {
+  const hand = '234m567p34s88sCC9p', claim = [{ type: 'chi', actor: 0, target: 3, pai: '5s', consumed: ['3s', '4s'] }, NONE];
+  const before = [...start(hand, { dora_marker: 'F', oya: 3, kyoku: 4 }), { type: 'tsumo', actor: 3, pai: '?' }, { type: 'dahai', actor: 3, pai: '5s', tsumogiri: true }];
+  const pon = { type: 'pon', actor: 1, target: 3, pai: '5s', consumed: ['5s', '5s'] };
+  const steals = {
+    碰: [pon, { type: 'dahai', actor: 1, pai: 'N', tsumogiri: false }],
+    大明槓: [{ ...pon, type: 'daiminkan', consumed: ['5s', '5s', '5sr'] }, { type: 'tsumo', actor: 1, pai: '?' }, { type: 'dora', dora_marker: '1m' }, { type: 'dahai', actor: 1, pai: 'N', tsumogiri: true }],
+  };
+  // 輪到自己摸牌；別家又打出可以碰的牌
+  const nexts = {
+    摸牌: [...others([2, 'W'], [3, 'W']), { type: 'tsumo', actor: 0, pai: '9p' }, request(cuts(hand, '9p'), 2)],
+    問碰: [...others([2, 'C']), request([{ type: 'pon', actor: 0, target: 2, pai: 'C', consumed: ['C', 'C'] }, NONE], 2)],
+  };
+  for (const [how, steal] of Object.entries(steals)) for (const [then, next] of Object.entries(nexts)) {
+    const [chi, after] = ask([...before, request(claim), ...steal, ...next]);
+    assert.equal(chi.type, 'chi'); assert.equal(chi.info.call, '3s4s>9p');
+    // 和沒被問過要不要吃的時候完全一樣
+    const [clean] = ask([...before, ...steal, ...next]);
+    assert.ok(clean.info, `${how}／${then}`);
+    assert.deepEqual(after, clean, `${how}／${then}`);
+  }
+});
+
+test('吃成功：中間隔著立直成立、新寶牌，還是切當初決定的那張', { skip }, () => {
+  const hand = '234m567p34s88sCC9p', chi = { type: 'chi', actor: 0, target: 3, pai: '5s', consumed: ['3s', '4s'] };
+  const before = [...start(hand, { dora_marker: 'F', oya: 3, kyoku: 4 }), { type: 'tsumo', actor: 3, pai: '?' }];
+  const cut = request([...new Set(tiles('234m567p88sCC9p'))].map((pai) => ({ type: 'dahai', actor: 0, pai, tsumogiri: false })), 2);
+  const discard = { type: 'dahai', actor: 3, pai: '5s', tsumogiri: true };
+  const reach = ask([...before, { type: 'reach', actor: 3 }, discard, request([chi, NONE]), { type: 'reach_accepted', actor: 3 }, chi, cut]);
+  const kan = ask([...before, { type: 'ankan', actor: 3, consumed: ['1p', '1p', '1p', '1p'] }, { type: 'tsumo', actor: 3, pai: '?' }, discard, request([chi, NONE]), { type: 'dora', dora_marker: '1m' }, chi, cut]);
+  for (const [a, b] of [reach, kan]) assert.deepEqual([a.type, b.type, b.pai, b.info], ['chi', 'dahai', '9p', undefined]);
+});
+
 test('暗槓不槓；九種九牌流局；國士照樣和：都標成自己補的', { skip }, () => {
   const k = ask(draw('111m234567p34s99s', '1m', [{ type: 'ankan', actor: 0, consumed: ['1m', '1m', '1m', '1m'] }]))[0];
   assert.equal(k.type, 'dahai'); assert.match(k.fill, /不槓/);
